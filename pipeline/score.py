@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 W = Path(sys.argv[1]).resolve()
 OUT = W / "score"
 OUT.mkdir(exist_ok=True)
+LR_MIN_SHARE = 0.1  # in a channel of the 'other' stem, an instrument label with a smaller share of its notes joins the largest
 MIN_DUR = 0.05   # seconds; shorter pitched notes are transcription debris (not applied to the vocal part)
 TPQ = 480
 NAMES_SHARP = "C C# D D# E F F# G G# A A# B".split()
@@ -370,23 +371,37 @@ def build_parts(slot_t):
                     q = keep
             q = inst_llm(name, q, len(slot_t) - 1, stats[name])
         parts[name] = q
-    # a stem whose channels hold two instruments (pipeline/run.py multi_lr) becomes two parts, <stem>_L and <stem>_R:
-    # each from the run on its own channel, notes without energy in that channel dropped; the merged part goes
+    # a stem whose channels hold two instruments (pipeline/run.py multi_lr) becomes parts per channel, each from the run
+    # on its own channel with notes without energy in that channel dropped; the merged parts go. Guitar, bass and piano
+    # give one part per channel (<stem>_L, <stem>_R). The 'other' stem collects every remaining instrument, so a channel
+    # can still hold several: there the model's instrument labels split the channel (other_<label>_L ...), a label
+    # with less than LR_MIN_SHARE of the channel's notes joining the largest; a channel left with one label is other_L.
     for s in ("guitar", "bass", "piano", "other"):
         lr = [nd / f"stem_{s}_{c}_muscriptor.mid" for c in "LR"]
         if not all(f.exists() for f in lr):
             continue
+        drop = [s] if s != "other" else [k for k in parts if k not in ("vocal", "backing vocal", "drums", "guitar",
+                                                                       "bass", "piano") and not k.startswith("other_")]
         for c, f in zip("LR", lr):
-            name = f"{s}_{c}"
             run = read_midi(f, only=s if s != "other" else None)
-            q = to_slots([n for k, v in run.items() if k not in ("drums", "vocal") for n in v], slot_t)
-            stats[name] = dict(source=f"MuScriptor on the {'left' if c == 'L' else 'right'} channel of the {s} stem", run=len(q))
+            groups = {k: v for k, v in run.items() if k not in ("drums", "vocal") and v}
+            if s == "other" and len(groups) > 1:
+                total, big = sum(map(len, groups.values())), max(groups, key=lambda k: len(groups[k]))
+                merged = {}
+                for k, v in groups.items():
+                    merged.setdefault(k if len(v) >= LR_MIN_SHARE * total else big, []).extend(v)
+                groups = {f"{s}_{k}_{c}": v for k, v in merged.items()} if len(merged) > 1 else {f"{s}_{c}": merged[big]}
+            else:
+                groups = {f"{s}_{c}": [n for v in groups.values() for n in v]}
             stem = Stem(W / f"sep/sw/{s}_{c}.wav")
-            keep = [n for n in q if stem.supported(slot_t[n[0]], slot_t[min(n[0] + n[2], len(slot_t) - 1)], n[1])]
-            stats[name]["dropped_no_energy_in_stem"] = len(q) - len(keep)
-            parts[name] = inst_llm(name, keep, len(slot_t) - 1, stats[name])
-        for fam in ([s] if s != "other" else [k for k in parts if k not in ("vocal", "backing vocal", "drums", "guitar",
-                                                                            "bass", "piano") and not k.startswith("other_")]):
+            for name, notes in groups.items():
+                q = to_slots(notes, slot_t)
+                stats[name] = dict(source=f"MuScriptor on the {'left' if c == 'L' else 'right'} channel of the {s} stem",
+                                   run=len(q))
+                keep = [n for n in q if stem.supported(slot_t[n[0]], slot_t[min(n[0] + n[2], len(slot_t) - 1)], n[1])]
+                stats[name]["dropped_no_energy_in_stem"] = len(q) - len(keep)
+                parts[name] = inst_llm(name, keep, len(slot_t) - 1, stats[name])
+        for fam in drop:
             parts.pop(fam, None)
             stats.pop(fam, None)
     for name, q in parts.items():
