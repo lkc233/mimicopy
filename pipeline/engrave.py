@@ -10,6 +10,7 @@ A slot is a sixteenth note in both metres. Each part is cut into slices at every
 and end inside a bar; a slice is a rest, a note or a chord, tied onward when its pitches carry on.
 """
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -112,6 +113,30 @@ def clean_hand(notes):
     return out
 
 
+def split_hand(notes):
+    """A piano hand as two voices, as a pianist writes it: a note held by the player (the pedal or the finger) for at
+    least a beat group past the hand's next onset - a bass under a broken chord, a melody note over moving inner
+    notes - goes to a second voice at its played length (up to the next held note and the bar line); the rest are
+    written as chords by clean_hand. -> (chord voice, held voice)"""
+    notes = [tuple(n) for n in notes]
+    on = sorted({a for a, _, _ in notes})
+    nxt = {a: (on[i + 1] if i + 1 < len(on) else a + S) for i, a in enumerate(on)}
+    held = [(a, p, d) for a, p, d in notes if d >= nxt[a] - a + GROUP]
+    rest = [n for n in notes if n not in set(held)]
+    hon = sorted({a for a, _, _ in held})
+    hnxt = {a: (hon[i + 1] if i + 1 < len(hon) else a + S) for i, a in enumerate(hon)}
+    out = []
+    for a, p, d in held:
+        room = min(d, hnxt[a] - a, S - a % S)
+        out.append((a, p, max(v for v in LEN if v <= room)))
+    return clean_hand(rest), sorted(set(out))
+
+
+def spacers(bar):
+    """A bar of the held voice with its rests made invisible (s): only the held notes show."""
+    return re.sub(r"(?<![A-Za-z])r(?=\d)", "s", bar.replace("R1*", "s1*"))
+
+
 def part_music(notes, drum):
     """Notes [(start slot, pitch, length)] -> list of bars, each a LilyPond string."""
     by_bar = [[] for _ in range(NB)]
@@ -207,9 +232,15 @@ def main():
         high = sum(n[1] >= 64 for n in notes) / len(notes)
         if not drum and name not in TEXT and ("piano" in name or (low >= 0.15 and high >= 0.15 and "guitar" not in name)):
             # grand staff (piano, or a part wide enough to need both clefs; guitar keeps its single treble_8 staff): middle C and up on the treble staff
-            hands = [("treble", clean_hand([n for n in notes if n[1] >= 60])),
-                     ("bass", clean_hand([n for n in notes if n[1] < 60]))]
-            two = [" |\n      ".join(f"{b}  % {k + 1}" for k, b in enumerate(part_music(h, False))) for _, h in hands]
+            hands = [("treble", split_hand([n for n in notes if n[1] >= 60])),
+                     ("bass", split_hand([n for n in notes if n[1] < 60]))]
+            two = []
+            for _, (hand_chords, held) in hands:
+                t1 = " |\n      ".join(f"{b}  % {k + 1}" for k, b in enumerate(part_music(hand_chords, False)))
+                if held:
+                    t2 = " |\n      ".join(spacers(b) for b in part_music(held, False))
+                    t1 = f"<< {{ \\voiceOne {t1} }}\n      \\new Voice {{ \\voiceTwo {t2} }} >>"
+                two.append(t1)
             staves.append(f'  \\new PianoStaff \\with {{ instrumentName = "{label}" shortInstrumentName = "{short}" }} <<\n'
                           + "\n".join(f'    \\new Staff {{\n      \\clef {c} {head}\n      {t} |\n    }}'
                                        for (c, _), t in zip(hands, two)) + "\n  >>")
