@@ -22,14 +22,14 @@ import miditoolkit
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-from piano_check import LILYPOND, blocks  # noqa: E402
+from piano_check import LILYPOND, blocks, key_tonic  # noqa: E402
 
 W = Path(sys.argv[1]).resolve()
 P = W / "piano"
 D = json.load(open(W / "score/score.json"))
 G = D["grid"]
 key = D["key"]
-TONIC = "c cis d dis e f fis g gis a ais b".split()[key["tonic"]]
+TONIC = key_tonic(key)
 
 
 FONTS = ROOT / "fonts"

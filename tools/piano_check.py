@@ -53,6 +53,15 @@ TEMPL = {"": (0, 4, 7), "m": (0, 3, 7), "7": (0, 4, 7, 10), "maj7": (0, 4, 7, 11
 MAJOR, MINOR = (0, 2, 4, 5, 7, 9, 11), (0, 2, 3, 5, 7, 8, 10)
 
 
+
+def key_tonic(key):
+    """LilyPond name of the key's tonic, flat-spelled in flat keys (relative major F, Bb, Eb, Ab, Db), as engrave.py does:
+    Bb major is \\key bes \\major, never \\key ais \\major."""
+    major = (key["tonic"] + (3 if key["mode"] == "minor" else 0)) % 12
+    names = "c des d es e f ges g as a bes b" if major in (5, 10, 3, 8, 1) else "c cis d dis e f fis g gis a ais b"
+    return names.split()[key["tonic"]]
+
+
 def name(p):
     return f"{NAMES[p % 12]}{p // 12 - 1}"
 
@@ -82,7 +91,7 @@ def blocks(text):
 
 def wrap(rh, lh, D, first_bar):
     G, key = D["grid"], D["key"]
-    tonic = ["c", "cis", "d", "dis", "e", "f", "fis", "g", "gis", "a", "ais", "b"][key["tonic"]]
+    tonic = key_tonic(key)
     glob = f"\\key {tonic} \\{key['mode']} \\time {G['bpb']}/{G['unit']} \\set Score.currentBarNumber = #{first_bar}"
     return f"""\\version "2.24.0"
 \\header {{ tagline = ##f }}

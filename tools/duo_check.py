@@ -33,7 +33,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from piano_check import check, compile_ly, load_midi, loudness, name
+from piano_check import check, compile_ly, key_tonic, load_midi, loudness, name
 
 OPEN = (55, 62, 69, 76)  # G3 D4 A4 E5
 STAVES = (("vn", "VN"), ("rh", "RH"), ("lh", "LH"))
@@ -49,7 +49,7 @@ def blocks(text):
 
 def glob(D, first_bar):
     G, key = D["grid"], D["key"]
-    tonic = "c cis d dis e f fis g gis a ais b".split()[key["tonic"]]
+    tonic = key_tonic(key)
     return f"\\key {tonic} \\{key['mode']} \\time {G['bpb']}/{G['unit']} \\set Score.currentBarNumber = #{first_bar}"
 
 
