@@ -70,16 +70,31 @@ def stem_name(part):
     return s + part[len(b):]
 
 
+NAMED = ("guitar", "bass", "piano", "vocal", "drums")   # families with a stem or a part of their own
+
+
+def wants(part):
+    """Which instrument families of a note-model run belong to this part. The model never labels anything 'other':
+    the 'other' stem's parts (pipeline/score.py) are other, other_L / other_R (every family without a stem of its
+    own) or other_<family>_L / _R (one family); any other name is a family itself (guitar, bass, organ ...)."""
+    b = base(part)
+    if b == "other":
+        return lambda fam: fam not in NAMED
+    if b.startswith("other_"):
+        return lambda fam: fam == b[len("other_"):]
+    return lambda fam: fam == b
+
+
 def runs(part):
     """{'M'|'I'|'S': [(slot, pitch, length)]} of the note model's runs that have this part"""
     nd, out = W / "notes", {}
-    b = base(part)
+    b, ok = base(part), wants(part)
     for tag, f, only in (("M", "mix_muscriptor.mid", None), ("I", "inst_muscriptor.mid", None),
                          ("S", f"stem_{stem_name(part)}_muscriptor.mid", b if b in ("guitar", "bass", "piano") else None)):
         if not (nd / f).exists():
             continue
         notes = [(n.start, n.end, n.pitch) for i in pretty_midi.PrettyMIDI(str(nd / f)).instruments
-                 if not i.is_drum and (only or family(i)) == b for n in i.notes if n.end - n.start >= MIN_DUR]
+                 if not i.is_drum and (only == b if only else ok(family(i))) for n in i.notes if n.end - n.start >= MIN_DUR]
         if part == "piano" and tag != "S" and (nd / "piano_transkun.mid").exists():
             continue
         if not notes:
