@@ -40,7 +40,7 @@ LIB = [
     # solo violin: the violin of MuseScore 3's MuseScore_General.sf2 (MIT; FluidSynth), chosen by ear over the
     # No Budget Orchestra, VSCO 2 CE and Iowa MIS violins (tools/make_violin_sfz.py builds the latter two)
     ("violin", (LIBS / "musescore-general/MuseScore_General.sf2", 0)),
-    ("string", (LIBS / "Virtual-Playing-Orchestra3/Strings/1st-violin-SEC-sustain.sfz", -6)),
+    ("string", (LIBS / "musescore-general/MuseScore_General.sf2", 0)),   # string section: GM String Ensemble
     ("", (LIBS / "SalamanderGrandPiano/Salamander Grand Piano V3.sfz", -6)),  # anything else
     ("cello", (LIBS / "Virtual-Playing-Orchestra3/Strings/cello-SEC-sustain.sfz", -6)),
     ("viola", (LIBS / "Virtual-Playing-Orchestra3/Strings/viola-SEC-sustain.sfz", -6)),
