@@ -51,6 +51,7 @@
  ├─ 分轨       BS-RoFormer：主唱 / 和声 / 吉他 / 贝斯 / 鼓 / 其他
  ├─ 分析       Beat This! 节拍 · SongFormer 段落 · BACHI + lv-chordia 和弦
  ├─ 转录       MuScriptor 乐器 · Transkun 钢琴 · GAME + RMVPE 人声 · 歌词下载并对齐到每个音拍
+ ├─ 配器清单   PANNs + PE-A 给混音和各分轨打乐器标签 → Claude 判定每段有哪些乐器
  │
  ├─ Claude    分段并行判定每个音：对照音高曲线、音符模型、歌词、和弦、重复段 → 自查 → 全曲统稿
  │
@@ -79,10 +80,11 @@
 | 人声音符（主唱、和声各一次） | GAME | 2.6 GB | 20 s ×2 |
 | 人声音高曲线（主唱、和声各一次） | RMVPE | 1.7 GB | 23 s ×2 |
 | 歌词对齐（主唱、和声各一次） | wav2vec2 CTC + Qwen3-ForcedAligner | 3.1 GB | 19 s ×2 |
-| 乐器转录（每首 5～9 遍） | MuScriptor-large | 4.2 GB / 遍 | 每遍 1～5 min |
+| 乐器转录（每首 5～10 遍） | MuScriptor-large | 4.2 GB / 遍 | 每遍 1～5 min |
 | 钢琴转录 | Transkun | 1.9 GB | 22 s |
+| 配器清单·音频标签（混音、伴奏、各分轨及其左右声道，约 20 个来源） | PANNs + PE-A-Frame | 5.1 GB | 60 s |
 
-**乐器转录是最耗时的一步**：混音、伴奏、各乐器分轨、左右声道分开的分轨各转一遍，每首歌 5～9 遍。这几遍互不依赖，`run.py` 会按每张卡的空闲显存同时跑（每遍预留 5 GB，单卡最多 4 遍）：
+**乐器转录是最耗时的一步**：混音、伴奏、各乐器分轨、左右声道分开的分轨各转一遍，钢琴分轨够响时再给配器清单转一遍，每首歌 5～10 遍。这几遍互不依赖，`run.py` 会按每张卡的空闲显存同时跑（每遍预留 5 GB，单卡最多 4 遍）：
 
 - 多张卡（实测）：9 遍同时跑，乐器转录 7 分钟，第 0～4 步合计约 13 分钟
 - 一张 24 GB 的卡（估算）：一次 4 遍，第 0～4 步合计约 15～20 分钟
@@ -101,8 +103,13 @@ git clone https://github.com/lkc233/mimicopy && cd mimicopy
 ```bash
 N=mysong
 
-# 1. 分轨、节拍、段落、和弦、转录，下载并对齐歌词
+# 1. 分轨、节拍、段落、和弦、转录，下载并对齐歌词；配器清单的测量（inv_tags 音频标签、inv_measure 逐小节测量）也在这一步
 python3 pipeline/run.py song.flac --name $N --title "曲名" --artist "歌手"
+
+# 1b. 配器清单：在 Claude Code 里运行 workflow pipeline/llm/inventory.js，参数 {root: 仓库目录, name: $N}
+#     由 Claude 判定有几件乐器、各在哪个分轨哪个声道、哪些小节演奏
+#     → work/$N/inventory.json、inventory.txt（中文摘要）、inventory/listen.mp3（试听）
+#     目前只出清单和试听文件，后面的声部做法不变
 
 # 2. 建小节网格（Claude 判定时要用到小节线）
 .venv-mir/bin/python pipeline/score.py work/$N

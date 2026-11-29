@@ -4,7 +4,8 @@
 #   ./setup.sh                 全部装好（约 40 GB）
 #   ./setup.sh envs models     只做其中几步：envs models weights tools soundlib fonts
 #
-# 需要：uv、git、curl、unzip；编译 sfizz_render 需要 cmake 和 g++；ffmpeg、fluidsynth 从系统装：
+# 需要：uv、git、curl、unzip；编译 sfizz_render 需要 cmake 和 g++；ffmpeg、fluidsynth 从系统装
+# （apt 的 ffmpeg 也带上 torchcodec 要的 FFmpeg 动态库）：
 #   sudo apt install ffmpeg fluidsynth cmake g++ unzip
 # 每一步做过就跳过，失败了重跑即可。
 set -e
@@ -17,9 +18,9 @@ TORCH_INDEX=https://download.pytorch.org/whl/cu124
 
 # ---------------------------------------------------------------- 1. Python 环境
 # 每个模型一个环境，精确版本在 env/<名字>.txt
-declare -A PY=([sep]=3.11 [mus]=3.12 [mir]=3.11 [sf]=3.10 [some]=3.10 [game]=3.10 [align]=3.10)
+declare -A PY=([sep]=3.11 [mus]=3.12 [mir]=3.11 [sf]=3.10 [some]=3.10 [game]=3.10 [align]=3.10 [tag]=3.11)
 if want envs; then
-  for v in sep mus mir sf some game align; do
+  for v in sep mus mir sf some game align tag; do
     if [ -x ".venv-$v/bin/python" ]; then echo ".venv-$v exists"; continue; fi
     say "creating .venv-$v (python ${PY[$v]})"
     uv venv -q --python "${PY[$v]}" ".venv-$v"
@@ -52,7 +53,7 @@ if want models; then
 fi
 
 # ---------------------------------------------------------------- 3. 权重
-# 分轨模型由 audio-separator、MuScriptor/Whisper/对齐模型由 Hugging Face 在第一次运行时自动下载
+# 分轨模型由 audio-separator、MuScriptor/Whisper/对齐模型/PE-A 由 Hugging Face 在第一次运行时自动下载
 if want weights; then
   mkdir -p models/weights
   if [ ! -f models/weights/game/large/GAME-1.0-large/model.pt ]; then
@@ -75,6 +76,22 @@ if want weights; then
     say "SongFormer weights"
     (cd models/SongFormer/src/SongFormer && "$ROOT/.venv-sf/bin/python" utils/fetch_pretrained.py)
   fi
+  # 配器清单的 PANNs 权重（Zenodo 3987831，CC BY 4.0）和 AudioSet 类别表；tools/inv_tags.py 从 models/panns 读
+  P=models/weights/panns; mkdir -p $P
+  if [ ! -f "$P/Cnn14_DecisionLevelMax_mAP=0.385.pth" ]; then
+    say "PANNs Cnn14_DecisionLevelMax weights (330 MB)"
+    curl -L --fail -o "$P/Cnn14_DecisionLevelMax_mAP=0.385.pth.part" \
+      "https://zenodo.org/records/3987831/files/Cnn14_DecisionLevelMax_mAP%3D0.385.pth?download=1"
+    echo "70539c43c18b6a289b3199c503a82c5a  $P/Cnn14_DecisionLevelMax_mAP=0.385.pth.part" | md5sum -c --quiet
+    mv "$P/Cnn14_DecisionLevelMax_mAP=0.385.pth.part" "$P/Cnn14_DecisionLevelMax_mAP=0.385.pth"
+  fi
+  if [ ! -f $P/class_labels_indices.csv ]; then
+    curl -L --fail -o $P/class_labels_indices.csv.part \
+      https://storage.googleapis.com/us_audioset/youtube_corpus/v1/csv/class_labels_indices.csv
+    echo "68c0b5c199d6cc789852b144cc3ab500  $P/class_labels_indices.csv.part" | md5sum -c --quiet
+    mv $P/class_labels_indices.csv.part $P/class_labels_indices.csv
+  fi
+  [ -e models/panns ] || ln -s weights/panns models/panns
 fi
 
 # ---------------------------------------------------------------- 4. 外部程序：LilyPond、sfizz_render

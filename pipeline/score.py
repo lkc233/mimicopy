@@ -10,10 +10,18 @@ Writes  score/grid.json   bar lines and metre
                           mora without a note (unchecked guesses, to be reviewed by ear)
         score/score.txt   the same per bar as text, the input for the arrangement step
 
+With an instrumentation inventory (W/inventory.json, docs/INVENTORY.md; display only, the parts do not change):
+score.txt gets header lines listing the inventory and the part -> inventory track mapping, a '!' as the first
+character of a part's bar line where the part has notes but none of its tracks plays there (leak?), and a line
+'~ <part> (no notes; inventory: <id>)' where a track plays but the part has no notes (missed?); score.json gets
+"inventory" = inventory.json verbatim. Without inventory.json nothing differs; an inventory.json without the shape
+the display needs (instruments.usable_inventory) is ignored with a warning.
+
 Positions are in slots: a bar has bpb beats, a beat has div slots (6/8 -> 12 slots, 4/4 -> 16).
 """
 import collections
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -27,6 +35,7 @@ import pretty_midi
 import soundfile as sf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import instruments  # noqa: E402
 import theory  # noqa: E402
 import vocal  # noqa: E402
 from evidence import Stem  # noqa: E402
@@ -604,7 +613,32 @@ def main():
              "# drums: K kick, S snare, H closed hat, O open hat, C crash, R ride, T tom/other",
              "# lyrics = slot:morae sung from the vocal note that starts in that slot",
              "# vocal notes added for a mora the note model gave no note (unchecked, bar:slot): "
-             + " ".join(f"{a // S + 1}:{a % S}" for a in stats.get("vocal", {}).get("added_at", [])), ""]
+             + " ".join(f"{a // S + 1}:{a % S}" for a in stats.get("vocal", {}).get("added_at", []))]
+    inv, bad = instruments.usable_inventory(W)   # a malformed inventory.json is ignored here, never fatal
+    if bad:
+        print(f"WARNING {bad}: score.txt is written without the inventory (fix it with tools/inv_check.py)")
+    tp, plays = {}, {}   # part -> track ids; track id -> bars (1-based) it plays in
+    if inv:
+        tracks = inv.get("tracks", [])
+        mf = W / "inventory/measure.json"
+        fresh = mf.exists() and inv.get("measure_sha") == hashlib.sha1(mf.read_bytes()).hexdigest()
+        rtxt = lambda r: ",".join(f"{x}-{y}" if x != y else f"{x}" for x, y in r or [])  # noqa: E731
+        tp = instruments.track_parts(inv, list(parts))
+        plays = {t["id"]: instruments.ranges_to_set(t.get("bars")) for t in tracks}
+        groups = collections.defaultdict(list)
+        for p_, ids in tp.items():
+            if ids:
+                groups[tuple(ids)].append(p_)
+        unmapped = [p_ for p_, ids in tp.items() if not ids and p_ not in instruments.VOCAL_PARTS]
+        lines += [f"# inventory: {inv.get('count', len(tracks))} instruments + vocals "
+                  f"(inventory.json; measure {'ok' if fresh else 'STALE'})"]
+        lines += [f"#   {t['id']} {t.get('vocab')} " + ", ".join(f"{x['src']} {x.get('ch', 'LR')}" for x in t.get("sources", []))
+                  + f" b{rtxt(t.get('bars'))} {t.get('confidence')}" for t in tracks]
+        lines += ["#   parts -> inventory: " + "; ".join(f"{', '.join(ps)} -> {', '.join(ids)}" for ids, ps in groups.items())
+                  + f"   unmapped: {', '.join(unmapped) or '-'}",
+                  "# marks: '!' = notes in a bar where the inventory says this instrument is silent (leak?);",
+                  "#        '~' = the inventory says it plays here but the part has no notes (missed?)"]
+    lines.append("")
     sec_at = {s["bar"]: s for s in sections}
     cpb = S // cell
     for k in range(nb):
@@ -618,7 +652,10 @@ def main():
         lines.append(f"bar {k + 1}  t={bars[k]:.2f}s  chords: " + " | ".join(cs))
         for name in parts:
             ev = sorted(by_bar[name].get(k, []))
+            on = [i for i in tp.get(name, []) if k + 1 in plays.get(i, ())]   # mapped tracks playing in this bar
             if not ev:
+                if on:
+                    lines.append(f"~ {name:10} (no notes; inventory: {', '.join(on)})")
                 continue
             if name == "drums":
                 d = collections.defaultdict(list)
@@ -631,7 +668,7 @@ def main():
                     grp[(a, dur)].append(p)
                 txt = "  ".join(f"{a}:" + (pname(ps[0]) if len(ps) == 1 else "[" + " ".join(pname(p) for p in sorted(ps)) + "]") + f"/{dur}"
                                 for (a, dur), ps in sorted(grp.items()))
-            lines.append(f"  {name:10} {txt}")
+            lines.append(("!" if tp.get(name) and not on else " ") + f" {name:10} {txt}")
             ly_ = lyrics if name == "vocal" else BACKING_LYRICS if name == "backing vocal" else []
             if any(a // S == k for a, _ in ly_):
                 lines.append(f"  {'lyrics':10} " + "  ".join(f"{a % S}:{t}" for a, t in ly_ if a // S == k))
@@ -642,7 +679,8 @@ def main():
                    chords=[{k: (cname(v) if k in ("lv", "bachi", "notes", "main") else v) for k, v in c.items()} for c in cells],
                    parts={n: [list(map(int, x)) for x in q] for n, q in parts.items()}, lyrics=lyrics,
                    backing_lyrics=BACKING_LYRICS,
-                   lyrics_text={"vocal": lyric_text(lyrics), "backing vocal": lyric_text(BACKING_LYRICS, backing=True)}),
+                   lyrics_text={"vocal": lyric_text(lyrics), "backing vocal": lyric_text(BACKING_LYRICS, backing=True)},
+                   **({"inventory": inv} if inv else {})),
               open(OUT / "score.json", "w"), ensure_ascii=False)
     agree = collections.Counter(c["agree"] for c in cells)
     print(f"key {kname(key)}; sections {[(s['label'], s['bar'] + 1, kname(s['key'])) for s in sections]}")

@@ -1,7 +1,7 @@
 """Steps 0-4 of the transcription pipeline: audio -> stems, beats, sections, chords, per-part MIDI,
 and for the vocal part the lead-vocal notes, f0 and aligned lyrics (and notes and f0 of the backing vocals).
 
-Usage: python3 pipeline/run.py <audio> [--name NAME] [--steps prep,sep_vocal,...] [--force]
+Usage: python3 pipeline/run.py <audio> [--name NAME] [--steps prep,sep_vocal,...] [--force] [--until inv]
                               [--title TITLE --artist ARTIST | --lyrics FILE]
 
 Lyrics (for the vocal part, see pipeline/vocal.py): --lyrics takes a .lrc or plain text file; --title/--artist
@@ -13,6 +13,12 @@ The lyric aligner and the note model's language setting are Japanese only.
 Everything lands in work/<name>/. A step is skipped when its output exists,
 so a failed run can simply be restarted. Steps are independent processes in separate venvs;
 this file only knows how to call them. Step 5 (grid, quantise, merge) is pipeline/score.py.
+
+Instrumentation inventory, measurement half (docs/INVENTORY.md): inv_tags (PANNs + PE-A audio tags on the GPU,
+.venv-tag; a failure only means "未用") and inv_measure (per bar / section measures, .venv-mir) run after the
+MuScriptor runs and before piano, and write work/<name>/inventory/tags.npz and measure.json. They change no part.
+inv_tags also asks for a MuScriptor probe of the piano stem (notes/probe_piano_muscriptor.mid, never read by
+score.py). --until inv stops after inv_measure. The inventory itself is decided by pipeline/llm/inventory.js.
 """
 import argparse
 import json
@@ -33,7 +39,7 @@ SEP_MODELS = ROOT / "models" / "sep"
 LEAD_MODEL = "bs_roformer_karaoke_frazer_becruily.ckpt"  # lead vocal / backing vocals
 SW_STEMS = ["vocals", "drums", "bass", "guitar", "piano", "other"]
 STEPS = ["prep", "sep_vocal", "sep_lead", "sep_sw", "beat", "struct", "chord_audio", "vocal", "vocal_f0", "backing", "backing_f0", "lyrics",
-         "lyric_align", "backing_lyric_align", "multi", "multi_inst", "multi_stems", "multi_lr", "piano"]
+         "lyric_align", "backing_lyric_align", "multi", "multi_inst", "inv_tags", "inv_measure", "multi_stems", "multi_lr", "piano"]
 LR_MAX_CORR = 0.8   # stereo stems whose channels correlate less are two instruments (see multi_lr)
 MUS_MIN_MIB = 5000    # free GPU memory a MuScriptor run needs (measured peak 4.2 GB per process, CUDA context included)
 MUS_PER_GPU = 4       # at most this many MuScriptor runs share one GPU (decoding is sequential and leaves it mostly idle)
@@ -99,6 +105,7 @@ def main():
     ap.add_argument("--title", help="song title, to download the lyrics")
     ap.add_argument("--artist", default="")
     ap.add_argument("--lyrics", help="lyrics file (.lrc or plain text) to use instead of downloading")
+    ap.add_argument("--until", choices=["inv"], help="inv: stop after inv_measure (before piano)")
     a = ap.parse_args()
     audio = Path(a.audio).resolve()
     W = ROOT / "work" / (a.name or audio.stem)
@@ -261,6 +268,9 @@ def main():
             for c in "LR":
                 lr_corr(sw[s], write=c)
                 muscriptor("multi_lr", W / f"sep/sw/{s}_{c}.wav", W / f"notes/stem_{s}_{c}_muscriptor.mid")
+    # the inventory's look at the piano stem's labels: a file name build_parts does not read (stem_piano_* it would)
+    if "inv_tags" in a.steps.split(",") and sw["piano"].exists() and rel_db(sw["piano"], mix) > PIANO_MIN_DB:
+        muscriptor("inv_tags", sw["piano"], W / "notes/probe_piano_muscriptor.mid")
     if mus_jobs:
         room = {i: min(MUS_PER_GPU, f // MUS_MIN_MIB) for i, f in gpu_free()}
         # round robin: one run on every GPU with room before a second run on any of them
@@ -288,10 +298,42 @@ def main():
         t0 = time.time()
         with ThreadPoolExecutor(len(slots)) as ex:
             results = list(ex.map(run_mus, mus_jobs))
-        failed = [o.name for ok, o in results if not ok]
+        # the inventory's piano probe is evidence only: its failure stops nothing
+        failed = [o.name for (ok, o), (name, _, _) in zip(results, mus_jobs) if not ok and name != "inv_tags"]
         if failed:
             sys.exit(f"MuScriptor failed for {', '.join(failed)}, see {logs}")
         print(f"[muscriptor] all done in {time.time() - t0:.0f}s", flush=True)
+
+    # instrumentation inventory, measurement half: tags, then measures (they read the runs above)
+    (W / "inventory").mkdir(exist_ok=True)
+    if step("inv_tags", [W / "inventory/tags.npz"]):
+        ok = sh([ROOT / ".venv-tag/bin/python", ROOT / "tools/inv_tags.py", W], logs / "inv_tags.log", gpu=True,
+                fatal=False)   # PE-A comes from the Hugging Face cache (downloaded on the first run)
+        tl = (logs / "inv_tags.log").read_text().splitlines()
+        for line in [x for x in tl if x.startswith("WARNING")] + tl[-1:] * ok:   # a CPU fallback must not pass silently
+            print(f"    {line}", flush=True)
+        done() if ok else print(f"[inv_tags] failed, see {logs / 'inv_tags.log'}: PANNs and PE-A 未用", flush=True)
+    # measure.json is redone when what it read changed: tags.npz, or a note-model run that is newer, new or gone
+    meas = W / "inventory/measure.json"
+    newer = []
+    if meas.exists():
+        newer = [f.name for f in (W / "inventory/tags.npz", *sorted((W / "notes").glob("*_muscriptor.mid")))
+                 if f.exists() and f.stat().st_mtime > meas.stat().st_mtime]
+        try:
+            newer += [f"{Path(x['run']).name} (gone)" for x in json.load(open(meas))["sources"]
+                      if x.get("run") and not (W / x["run"]).exists()]
+        except (ValueError, KeyError, TypeError):
+            newer.append(f"{meas.name} unreadable")
+    if newer and "inv_measure" in a.steps.split(","):
+        print(f"[inv_measure] {', '.join(newer)} changed since {meas.name}: redoing it", flush=True)
+        meas.unlink()
+    if step("inv_measure", [meas]):
+        sh([ROOT / ".venv-mir/bin/python", ROOT / "tools/inv_measure.py", W], logs / "inv_measure.log")
+        print("    " + (logs / "inv_measure.log").read_text().strip().splitlines()[-1], flush=True)
+        done()
+    if a.until == "inv":
+        print("[until] stopped after inv_measure", flush=True)
+        return
 
     if "piano" in a.steps.split(",") and sw["piano"].exists():
         level = rel_db(sw["piano"], mix)

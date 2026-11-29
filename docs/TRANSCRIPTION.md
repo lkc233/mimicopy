@@ -35,6 +35,11 @@
      ├─ 主唱：GAME 音符 + RMVPE 音高曲线
      ├─ 伴唱：同上
      └─ 歌词：下载 → 切成音拍 → CTC 强制对齐
+ │     （run.py 里随后：inv_tags 音频标签、inv_measure 逐小节测量 → inventory/）
+ │
+ │  pipeline/llm/inventory.js（Claude Code workflow）
+ ├─ 第 1.5 步 配器清单：几件乐器、是哪件、在哪个分轨哪个声道、哪些小节 → inventory.json / inventory.txt
+ │            （第 1 期：只出清单和试听文件，声部怎么做不变）
  │
  │  pipeline/llm/vocal_transcribe.js（Claude Code workflow）
  ├─ 第 4.5 步 大模型判定人声：分段转写 → 全曲统稿 → 细看复查 → 写文件
@@ -65,6 +70,11 @@ python3 pipeline/run.py song.flac --name $N --steps prep,lyrics --title "曲名"
 
 # 2. 第 0–4 步（需要 GPU）
 python3 pipeline/run.py song.flac --name $N
+
+# 2b. 配器清单（第 1.5 步）：在 Claude Code 里运行 workflow，不用等人听
+#    Workflow({scriptPath: "<repo>/pipeline/llm/inventory.js", args: {root: "<repo>", name: "<N>"}})
+#    → work/$N/inventory.json、inventory.txt、inventory/listen.mp3（听的问题在 inventory/listen.txt）
+#    已经跑过第 0–4 步的歌，先补测量：python3 pipeline/run.py work/$N/mix.wav --name $N --steps inv_tags,inv_measure
 
 # 3. 先建一次网格，证据表要用到小节线
 .venv-mir/bin/python pipeline/score.py work/$N
@@ -120,6 +130,8 @@ python3 pipeline/run.py song.flac --name $N
 | `backing_lyric_align` | 歌词里括号（…）中的句子是和声自己唱的词：只对齐这些句子，对的是伴唱轨（`lyric_align.py --only-parens`）。歌词没有括号句时跳过 | `notes/backing_lyrics_align.json` |
 | `multi` / `multi_inst` / `multi_stems` | MuScriptor-large，输入分别是混音、伴奏、各乐器分轨 | `notes/*_muscriptor.mid` |
 | `multi_lr` | 左右声道相关系数低于 0.8 的分轨（吉他、other），左右声道各自跑一次 MuScriptor | `sep/sw/<分轨>_L.wav` `_R.wav`、`notes/stem_<分轨>_L/_R_muscriptor.mid` |
+| `inv_tags` | PANNs + PE-A-Frame 逐帧标签（`tools/inv_tags.py`，`.venv-tag`，GPU）。失败不中断，标签列显示"未用"。同时给钢琴分轨跑一次 MuScriptor 探针，只给清单看乐器标签 | `inventory/tags.npz`、`notes/probe_piano_muscriptor.mid` |
+| `inv_measure` | 逐小节、逐段落、全曲的响度、声道相关、标签、MuScriptor 标签分布、跨分轨相关（`tools/inv_measure.py`，CPU）。`tags.npz` 或探针比它新时重做 | `inventory/measure.json` |
 | `piano` | Transkun（钢琴分轨太轻时跳过） | `notes/piano_transkun.mid` |
 
 几点说明：
@@ -128,7 +140,58 @@ python3 pipeline/run.py song.flac --name $N
 - **`backing.wav` 里不只有伴唱：** 还有主唱漏进来的声音、主唱的混响尾巴，偶尔还有乐器漏音。这些由第 4.5 步排除。
 - **歌词对齐：** 有 `.lrc` 时按每行的时间窗口分别对齐，比整首一起对更稳。CTC 的动态规划部分放在 CPU 上算，因为 torchaudio 的 CUDA 实现在 torch 2.6 上会崩。这部分计算量很小，不影响速度。
 - **乐器为什么跑三次：** 同一个模型跑三种输入，每次都会漏掉一些别的输入能找到的音，第 5 步把三次的结果合并。
+- **`inv_tags`、`inv_measure` 的位置：** 在 STEPS 里排在 `multi_inst` 之后，实际在所有 MuScriptor 运行结束后、`piano` 之前执行，因为测量要读各分轨的运行结果。`--until inv` 跑完 `inv_measure` 就停。钢琴探针不叫 `stem_piano_*`，因为 `build_parts` 会读那个名字。
 - **为什么要拆左右声道：** 乐队常把两把同类乐器分别放在左右，最典型的是两把节奏吉他。它们会被分到同一个分轨里，弹的和弦相同但按法不同。合在一起转写，两把的音会叠在一起，比如一格里出现 7–8 个音；三次转写的结果也很不一致，因为模型每次听到的组合不同。判断方法是看左右声道的相关系数：只有一件乐器在中间时接近 1，两件乐器左右分开时明显偏低。实测一首双吉他的歌，吉他分轨整首是 0.39，只有一把吉他的段落是 0.99。低于 0.8 就拆成 `<分轨>_L` 和 `<分轨>_R` 两个声部。
+
+## 第 1.5 步：配器清单（`pipeline/llm/inventory.js`）
+
+分轨只有 6 轨，一轨里常常不止一件乐器（`other` 最典型），一件乐器也可能分散在几轨、或者只在一个声道。这一步先回答"这首歌有几件乐器、各是什么、从哪个分轨哪个声道来、哪些小节在演奏"，写成 `inventory.json`。第 1 期只出清单、证据和试听文件：`build_parts`、已有的 MIDI 和 `_llm` 结果都不动，声部还是原来的做法。接口约定见 `INVENTORY.md`，设计见 `INVENTORY_PLAN.md`。
+
+### 测量与证据表
+
+```bash
+.venv-mir/bin/python tools/inv_sheet.py work/<name>                  # 每段一张表；--sec i j 只看第 i..j 段，--all 显示安静的来源，--full 全部列
+.venv-mir/bin/python tools/inv_sheet.py work/<name> --src other.L --bars 1 20   # 一个来源逐小节
+.venv-mir/bin/python tools/inv_sheet.py work/<name> --cross           # 跨来源的 chroma / 起音相关
+.venv-mir/bin/python tools/inv_sheet.py work/<name> --sources         # 来源、文件、MuScriptor 运行
+```
+
+来源依次是 `mix`、`inst`、6 个分轨，以及每个双声道分轨的 `<分轨>.L`、`<分轨>.R`（在内存里切，不读写 `sep/sw/*_L.wav`）。主要的列：
+
+| 列 | 内容 |
+|---|---|
+| `dB` `pk` `act` | 平均响度、最响 10% 帧的响度（都相对整首混音的平均功率），以及高于 −40 dB 的帧所占比例 |
+| `lrW` `lrC` `pan` `side` | 左右声道波形相关、chroma 相关、左右能量差、侧声道响度。`lrW` 低而 `lrC` 高是一件宽声场乐器；两者都低是左右两件乐器；两者都高是一件居中的乐器 |
+| `PANNs` | AudioSet 标签前几名（只看乐器相关的类别；`Music`、`Musical instrument` 几乎每帧都有，不列） |
+| `PE-A(z)` | 词表里每件乐器的文本提示和音频的相似度，在同一来源同一小节里对各乐器做 z 分数（零样本排名：最像哪几件） |
+| `MuScriptor` | 这个来源的 MuScriptor 运行里各乐器标签所占比例，括号里是音符数。分轨的运行常常整首只有一个标签，显示为 `=<标签> (n)`：那只是分轨的音色大类，不能当作这一段的证据 |
+| cross | 两个不同分轨之间（取相关最高的分轨 / 声道组合），只在两者都响的小节上算的 chroma、起音、响度包络相关和响度差 |
+
+### 判断与自查
+
+- 判断原则 `pipeline/llm/inventory_guide.md`：一件乐器 = 一个演奏者或一个声部，不是一个分轨；至少要两类独立证据（标签一类，音符或信号测量一类）；只能用词表 `pipeline/inventory_vocab.json` 里的名字，词表里没有的写 `unlisted` 加 `nearest`；拿不准的写 `listen` 问题。
+- 自查 `tools/inv_check.py work/<name> [文件] [--txt]`：格式、词表、左右配对、覆盖（每个响的来源在每段都要有乐器或残留认领）、「## 配器」人耳规则、`heard`、id 不丢；警告另有：连续几小节响却没人认领（`gap`）、左右关系和乐器条目或 lrW / lrC 对不上（`kind`）、两件乐器共用一个声道却没说怎么区分（`twoinone`）、测量之后音符模型的运行变了（`stale`）。最后一行是 `SUMMARY`。`--txt` 生成中文的 `inventory.txt`，这个文件不手写。
+- 试听 `tools/inv_listen.py work/<name>`：`inventory/listen.mp3`（每段不超过 8 秒，段间有提示音；先放待听的问题，再放每件乐器最响的一段、进入处、"不演奏"的一段，再放各分轨每种左右关系的 L / R / LR），`residual_<分轨>.mp3`（去掉已认领的声道和小节后剩下的部分），`listen.txt` 列出每段在试听文件和原曲里的时间。
+
+### 流程与人耳纠正
+
+workflow 的阶段：Prepare（旧的 `inventory.json` 存为 `inventory/prev.json`）→ Draft（1 个 agent 写 `inventory/draft.json`）→ Review（每 2–3 段一个 agent，写 `review_<i>-<j>.json`）→ Merge（写 `inventory/merged.json`）→ Check（`inv_check --txt`，通过了才把 merged.json 改名为 `inventory.json`；不过就再 Merge 一次，最多 2 轮，仍不过时 `inventory.json` 保持原样）→ Listen。
+
+流程不等人听。听出错误时写进 `work/<name>/ear_checks.md` 的「## 配器」一节，一行一条，然后重跑 workflow：
+
+```
++ <乐器>: <分轨> <声道> <小节>        这件乐器在这些小节从这个分轨声道出来
+- <乐器>                              没有这件乐器
+- <乐器>: <小节>                      这些小节它不演奏
+= <乐器>: <分轨> <声道>+<分轨> <声道> [stereo_one|two|one|mixed]   这些来源是同一件乐器
+<分轨> <小节>: stereo_one|two|one|mixed                            这些小节左右声道的关系
+```
+
+这些行和 `heard: true` 的乐器是标准答案，workflow 必须满足，不能改。
+
+### 在 score.txt 里的显示
+
+有 `inventory.json` 时（格式不对的会被忽略并给出警告，不会让 score.py 出错），`score.py` 只加显示，声部、MIDI 和统计都不变：开头列出清单和"声部 → 清单乐器"的对应；某小节声部有音、但对应的乐器在清单里不演奏，这一行第一个字符是 `!`（疑似串音）；清单说在演奏、声部却没有音，加一行 `~ <声部> (no notes; inventory: <id>)`（疑似漏音）。`score.json` 多一个 `inventory` 字段，原样复制清单。没有清单时什么都不加。
 
 ## 第 4.5 步：大模型判定人声
 
@@ -339,7 +402,10 @@ sep/                            vocals instrumental lead backing，以及 sw/ �
 beat/beats.tsv  struct/mix.json  chord/lv.json
 lyrics.lrc | lyrics.txt         下载的歌词（有版权，只放在 work/ 下）
 meta.json                       歌名、歌手（谱子标题用）
-ear_checks.md                   人耳确认过的例子（这首歌的标准答案）
+ear_checks.md                   人耳确认过的例子（这首歌的标准答案；「## 配器」一节纠正配器清单）
+inventory.json  inventory.txt   配器清单（大模型判定）和它的中文摘要（inv_check --txt 生成）
+inventory/                      tags.npz measure.json（测量）、draft.json review_*.json prev.json（workflow 中间结果）、
+                                listen.mp3 listen.txt residual_<分轨>.mp3（试听）
 notes/lead_game.mid .csv        主唱：GAME 音符
 notes/lead_f0.npy               主唱：音高曲线
 notes/backing_game.mid .csv     伴唱：GAME 音符
@@ -347,7 +413,7 @@ notes/backing_f0.npy            伴唱：音高曲线
 notes/lyrics_align.json         歌词音拍的时间
 notes/vocal_llm.json            主唱：大模型判定结果  ← 进谱
 notes/backing_llm.json          伴唱：大模型判定结果  ← 进谱
-notes/*_muscriptor.mid  piano_transkun.mid   乐器转录（机器）
+notes/*_muscriptor.mid  piano_transkun.mid   乐器转录（机器）；probe_piano_muscriptor.mid 只给配器清单用，不进谱
 notes/<声部>_llm/*.json          乐器：大模型判定结果，每段一个文件  ← 进谱
 inst_ab/                        乐器的对比试听文件（左声道分轨，右声道谱）
 score/                          grid.json score.json score.mid score.txt score.pdf score.mp3 compare.mp3
