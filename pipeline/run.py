@@ -106,6 +106,8 @@ def main():
     ap.add_argument("--artist", default="")
     ap.add_argument("--lyrics", help="lyrics file (.lrc or plain text) to use instead of downloading")
     ap.add_argument("--until", choices=["inv"], help="inv: stop after inv_measure (before piano)")
+    ap.add_argument("--inst", help="official instrumental (karaoke / off-vocal) of the same recording: replaces the "
+                                   "separated accompaniment, and the 6-stem separation runs on it (no voice in the stems)")
     a = ap.parse_args()
     audio = Path(a.audio).resolve()
     W = ROOT / "work" / (a.name or audio.stem)
@@ -114,6 +116,7 @@ def main():
         (W / d).mkdir(parents=True, exist_ok=True)
     mix = W / "mix.wav"
     vocals, inst = W / "sep/vocals.wav", W / "sep/instrumental.wav"
+    official = W / "sep/inst_official.wav"   # --inst, aligned to mix.wav (tools/align_inst.py)
     lead, backing = W / "sep/lead.wav", W / "sep/backing.wav"
     sw = {s: W / f"sep/sw/{s}.wav" for s in SW_STEMS}
 
@@ -135,12 +138,21 @@ def main():
         done()
 
     AS = [ROOT / ".venv-sep/bin/audio-separator", "--model_file_dir", SEP_MODELS, "--output_format", "WAV"]
+    if a.inst and step("prep", [official]):
+        (W / "sep").mkdir(exist_ok=True)
+        sh([ROOT / ".venv-mir/bin/python", ROOT / "tools/align_inst.py", mix, Path(a.inst).resolve(), official],
+           logs / "align_inst.log")
+        print("    " + (logs / "align_inst.log").read_text().strip(), flush=True)
+        done()
     if step("sep_vocal", [vocals, inst]):
         tmp = W / "sep/_vb"
         sh(AS + [mix, "--output_dir", tmp, "--ensemble_preset", "vocal_balanced"], logs / "sep_vocal.log", gpu=True)
         shutil.move(next(tmp.glob("*(Vocals)*.wav")), vocals)
         shutil.move(next(tmp.glob("*(Instrumental)*.wav")), inst)
         shutil.rmtree(tmp)
+        if official.exists():   # the release's own accompaniment beats the separated one; keep that for comparison
+            shutil.move(inst, W / "sep/instrumental_separated.wav")
+            shutil.copy(official, inst)
         done()
     if step("sep_lead", [lead, backing]):
         # the melody is the lead singer's line: without this split, backing-only passages become melody notes
@@ -152,7 +164,9 @@ def main():
         done()
     if step("sep_sw", sw.values()):
         tmp = W / "sep/_sw"
-        sh(AS + [mix, "--output_dir", tmp, "-m", "BS-Roformer-SW.ckpt"], logs / "sep_sw.log", gpu=True)
+        # on the official instrumental when there is one: the instrument stems then hold no voice
+        sh(AS + [official if official.exists() else mix, "--output_dir", tmp, "-m", "BS-Roformer-SW.ckpt"],
+           logs / "sep_sw.log", gpu=True)
         for s, dst in sw.items():
             shutil.move(next(tmp.glob(f"*({s})*.wav")), dst)
         shutil.rmtree(tmp)

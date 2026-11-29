@@ -105,6 +105,7 @@ N=mysong
 
 # 1. 分轨、节拍、段落、和弦、转录，下载并对齐歌词；配器清单的测量（inv_tags 音频标签、inv_measure 逐小节测量）也在这一步
 python3 pipeline/run.py song.flac --name $N --title "曲名" --artist "歌手"
+#    有官方伴奏版（off vocal）时加 --inst 伴奏.flac：伴奏轨直接用它，乐器分轨也在它上面做，分轨里不会混进人声
 
 # 1b. 配器清单：在 Claude Code 里运行 workflow pipeline/llm/inventory.js，参数 {root: 仓库目录, name: $N}
 #     由 Claude 判定有几件乐器、各在哪个分轨哪个声道、哪些小节演奏
