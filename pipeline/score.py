@@ -429,8 +429,7 @@ def build_parts(slot_t, bar_t=None):
             q = to_slots(instruments.part_notes(W, ip, bar_t), slot_t, drum=ip["drums"])
             stats[ip["id"]] = dict(source=f"inventory track {ip['track']}"
                                    + (f", pitches {ip['range'][0]}-{ip['range'][1]}" if ip["range"] else ""), run=len(q))
-            parts[ip["id"]] = q if ip["drums"] or ip["model"] == "transkun" else inst_llm(ip["id"], q, len(slot_t) - 1,
-                                                                                          stats[ip["id"]])
+            parts[ip["id"]] = q if ip["drums"] else inst_llm(ip["id"], q, len(slot_t) - 1, stats[ip["id"]])
     for name, q in parts.items():
         stats[name]["notes"] = len(q)
     return parts, stats, lyrics

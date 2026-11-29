@@ -185,7 +185,13 @@ def main():
         if name in ENG:
             label, short = ENG[name]
         body = " |\n    ".join(f"{b}  % {k + 1}" for k, b in enumerate(bars))
-        if drum:
+        if "piano" in name:   # grand staff: from middle C up for the right hand, below it for the left
+            hands = [("treble", [n for n in notes if n[1] >= 60]), ("bass", [n for n in notes if n[1] < 60])]
+            two = [" |\n      ".join(f"{b}  % {k + 1}" for k, b in enumerate(part_music(h, False))) for _, h in hands]
+            staves.append(f'  \\new PianoStaff \\with {{ instrumentName = "{label}" shortInstrumentName = "{short}" }} <<\n'
+                          + "\n".join(f'    \\new Staff {{\n      \\clef {c} {head}\n      {t} |\n    }}'
+                                       for (c, _), t in zip(hands, two)) + "\n  >>")
+        elif drum:
             staves.append(f'  \\new DrumStaff \\with {{ instrumentName = "{label}" shortInstrumentName = "{short}" }} '
                           f'\\drummode {{\n    \\time {G["bpb"]}/{G["unit"]}\n    {body} |\n  }}')
         else:
