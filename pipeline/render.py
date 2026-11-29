@@ -42,6 +42,8 @@ LIB = [
     ("violin", (LIBS / "musescore-general/MuseScore_General.sf2", 0)),
     ("string", (LIBS / "Virtual-Playing-Orchestra3/Strings/1st-violin-SEC-sustain.sfz", -6)),
     ("", (LIBS / "SalamanderGrandPiano/Salamander Grand Piano V3.sfz", -6)),  # anything else
+    ("cello", (LIBS / "Virtual-Playing-Orchestra3/Strings/cello-SEC-sustain.sfz", -6)),
+    ("viola", (LIBS / "Virtual-Playing-Orchestra3/Strings/viola-SEC-sustain.sfz", -6)),
 ]
 
 

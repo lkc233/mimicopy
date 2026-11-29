@@ -480,3 +480,54 @@ if __name__ == "__main__":
         print(f"vocab {len(v)} entries, {len(panns_classes())} PANNs classes, {len(pea_prompts())} PE-A prompts, "
               f"sha {vocab_sha()[:12]}: {'OK' if not errs else f'{len(errs)} errors'}"
               f"{'' if PANNS_CSV.exists() else ' (PANNs labels unchecked: no csv)'}")
+
+
+# ---------------------------------------------------------------- score parts from the inventory (phase 2)
+
+def inventory_parts(inv):
+    """The score parts an inventory asks for: one per track whose model is not 'none', or the track's own "parts"
+    list when it has one ([{"id": "violin", "range": [55, 103]}, {"id": "cello", "range": [36, 76]}]: one staff per
+    entry, the track's notes split between them; range is a MIDI pitch window, overlaps allowed, the judge decides).
+    Each: {id, track, sources, bars, range, drums, model}."""
+    v, out = vocab(), []
+    for t in inv["tracks"]:
+        if t.get("model", "muscriptor") == "none":
+            continue
+        drums = v.get(t.get("vocab"), {}).get("family") == "drums"
+        for p in t.get("parts") or [{"id": t["id"]}]:
+            out.append(dict(id=p["id"], track=t["id"], sources=t["sources"], bars=t["bars"], range=p.get("range"),
+                            drums=drums, model=t.get("model", "muscriptor")))
+    return out
+
+
+def part_notes(W, ip, bar_t):
+    """[(start, end, pitch)] in seconds for an inventory part: its track's note-model runs on its sources (a stem
+    split into channels uses both channel runs for 'LR'), drum notes for a drums track and pitched ones otherwise,
+    inside the part's pitch range and the track's bars (one bar of margin). bar_t: bar line times."""
+    import numpy as np
+    import pretty_midi   # only the score tools need these
+    nd = Path(W) / "notes"
+    files = []
+    if ip["model"] == "transkun":
+        files = [nd / "piano_transkun.mid"]
+    else:
+        for c in ip["sources"]:
+            s, ch = c["src"], c.get("ch", "LR")
+            lr = [nd / f"stem_{s}_{x}_muscriptor.mid" for x in "LR"]
+            files += ([nd / f"stem_{s}_{ch}_muscriptor.mid"] if ch in ("L", "R")
+                      else lr if all(f.exists() for f in lr) else [nd / f"stem_{s}_muscriptor.mid"])
+    keep = ranges_to_set(ip["bars"])
+    keep |= {b - 1 for b in keep} | {b + 1 for b in keep}
+    lo, hi = ip["range"] or (0, 127)
+    out = []
+    for f in files:
+        if not f.exists():
+            continue
+        for inst in pretty_midi.PrettyMIDI(str(f)).instruments:
+            if inst.is_drum != ip["drums"]:
+                continue
+            for n in inst.notes:
+                bar = int(np.searchsorted(bar_t, n.start, side="right"))   # 1-based bar of the onset
+                if bar in keep and (ip["drums"] or lo <= n.pitch <= hi):
+                    out.append((n.start, n.end, n.pitch))
+    return sorted(set(out))

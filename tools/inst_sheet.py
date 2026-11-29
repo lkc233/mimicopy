@@ -33,6 +33,7 @@ import pretty_midi
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pipeline"))
 from evidence import LO, NP, Stem  # noqa: E402
+import instruments  # noqa: E402
 
 NAMES = "C C# D D# E F F# G G# A A# B".split()
 MIN_DUR = 0.05
@@ -43,6 +44,8 @@ S, bars = G["bpb"] * G["div"], np.array(G["bars"])
 nb = len(bars) - 1
 slot_t = np.concatenate([np.linspace(bars[k], bars[k + 1], S, endpoint=False) for k in range(nb)] + [bars[-1:]])
 IDX = np.arange(len(slot_t))
+_inv = instruments.usable_inventory(W)[0]
+INV_PARTS = {ip["id"]: ip for ip in (instruments.inventory_parts(_inv) if _inv else [])}   # parts named by the inventory
 
 
 def pname(p):
@@ -65,6 +68,9 @@ def base(part):
 
 
 def stem_name(part):
+    if part in INV_PARTS:   # an inventory part: the stem (and channel) of its track's first source
+        c = INV_PARTS[part]["sources"][0]
+        return c["src"] + (f"_{c['ch']}" if c.get("ch") in ("L", "R") else "")
     b = base(part)
     s = b if b in ("guitar", "bass", "piano") else "other"
     return s + part[len(b):]
@@ -88,6 +94,13 @@ def wants(part):
 def runs(part):
     """{'M'|'I'|'S': [(slot, pitch, length)]} of the note model's runs that have this part"""
     nd, out = W / "notes", {}
+    if part in INV_PARTS:   # its track's runs on its own sources, in its pitch range (instruments.part_notes)
+        notes = [n for n in instruments.part_notes(W, INV_PARTS[part], bars) if n[1] - n[0] >= MIN_DUR]
+        if notes:
+            on = np.rint(np.interp([n[0] for n in notes], slot_t, IDX)).astype(int)
+            off = np.rint(np.interp([n[1] for n in notes], slot_t, IDX)).astype(int)
+            out["S"] = sorted({(int(a), p, max(1, int(z - a))) for (_, _, p), a, z in zip(notes, on, off)})
+        return out
     b, ok = base(part), wants(part)
     for tag, f, only in (("M", "mix_muscriptor.mid", None), ("I", "inst_muscriptor.mid", None),
                          ("S", f"stem_{stem_name(part)}_muscriptor.mid", b if b in ("guitar", "bass", "piano") else None)):

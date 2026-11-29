@@ -340,7 +340,7 @@ def inst_llm(name, q, nslots, st):
 BACKING_LYRICS = []   # [(slot, kana)] of the backing vocal notes, filled by build_parts
 
 
-def build_parts(slot_t):
+def build_parts(slot_t, bar_t=None):
     """All parts on the slot grid, and what was done to each.
     vocal   pipeline/vocal.py: the note model on the lead vocal, plus notes for morae it left without one
     piano   Transkun on the piano stem (when the song has one)
@@ -415,6 +415,22 @@ def build_parts(slot_t):
         for fam in drop:
             parts.pop(fam, None)
             stats.pop(fam, None)
+    # with an inventory (instruments.inventory_parts) the instrument parts are its tracks, or the staves a track is
+    # split into, instead of the parts found above; the vocal parts stay. Drums keep the note model's notes
+    inv, _ = instruments.usable_inventory(W)
+    ips = instruments.inventory_parts(inv) if inv and bar_t is not None else []
+    if ips:
+        for name in [k for k in parts if k not in ("vocal", "backing vocal")]:
+            parts.pop(name)
+            stats.pop(name, None)
+        for ip in ips:
+            if ip["drums"]:   # the score, MIDI, engraving and rendering know a drum part by the name "drums"
+                ip = dict(ip, id="drums")
+            q = to_slots(instruments.part_notes(W, ip, bar_t), slot_t, drum=ip["drums"])
+            stats[ip["id"]] = dict(source=f"inventory track {ip['track']}"
+                                   + (f", pitches {ip['range'][0]}-{ip['range'][1]}" if ip["range"] else ""), run=len(q))
+            parts[ip["id"]] = q if ip["drums"] or ip["model"] == "transkun" else inst_llm(ip["id"], q, len(slot_t) - 1,
+                                                                                          stats[ip["id"]])
     for name, q in parts.items():
         stats[name]["notes"] = len(q)
     return parts, stats, lyrics
@@ -537,7 +553,7 @@ def main():
     print(f"grid: {nb} bars of {grid['bpb']}/{grid['unit']}, bar {grid['period']:.3f}s, {S} slots/bar, "
           f"{100 * grid['snapped']:.0f}% of bar lines on a detected beat, first bar line {bars[0]:.2f}s")
 
-    parts, stats, lyrics = build_parts(slot_t)
+    parts, stats, lyrics = build_parts(slot_t, np.asarray(bars))
     if "vocal" in parts and "doubtful" not in stats["vocal"]:  # rule-based part: the same melody sung again is the same notes
         parts["vocal"], stats["vocal"]["repeats"] = theory.repeat_vote(
             parts["vocal"], S, nb, estimate_key(pc_hist(parts, 0, nb * S)[0]))

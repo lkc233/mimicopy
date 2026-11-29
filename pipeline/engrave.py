@@ -16,6 +16,8 @@ from pathlib import Path
 
 from exe import LILYPOND
 
+import instruments  # noqa: E402  (pipeline/, next to this file)
+
 ROOT = Path(__file__).resolve().parent.parent
 FONTS = ROOT / "fonts"
 JP_FONT = "Noto Sans JP" if (FONTS / "NotoSansJP-Regular.otf").exists() else None
@@ -162,6 +164,16 @@ def main():
         for part, key_ in (("vocal", "lyrics"), ("backing vocal", "backing_lyrics")):
             if D.get(key_):
                 TEXT[part] = {a: ((t if JP_FONT else romaji(t)) if t.strip("っー") else "", "") for a, t in D[key_]}
+    # staff names: an inventory's parts take the vocabulary's English engraving names (Piano / Pno.), the drum part
+    # its drum track's; other parts keep their own name and its initials
+    ENG, V = {}, instruments.vocab()
+    for t in (D.get("inventory") or {}).get("tracks", []):
+        e = V.get(t.get("vocab"), {}).get("engrave")
+        if e:
+            ENG["drums" if V[t["vocab"]].get("family") == "drums" else t["id"]] = e
+        for sp in t.get("parts") or []:
+            if V.get(sp["id"], {}).get("engrave"):
+                ENG[sp["id"]] = V[sp["id"]]["engrave"]
     for name in order:
         notes = D["parts"][name]
         if not notes:
@@ -170,6 +182,8 @@ def main():
         bars = part_music(notes, drum)
         label = name.replace("_", " ")
         short = "".join(w[0] for w in label.split()).upper()
+        if name in ENG:
+            label, short = ENG[name]
         body = " |\n    ".join(f"{b}  % {k + 1}" for k, b in enumerate(bars))
         if drum:
             staves.append(f'  \\new DrumStaff \\with {{ instrumentName = "{label}" shortInstrumentName = "{short}" }} '
