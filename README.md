@@ -62,6 +62,34 @@
 
 需要：Linux、NVIDIA GPU（CUDA 12.4 驱动，显存 8 GB 以上）、[uv](https://docs.astral.sh/uv/)、[Claude Code](https://docs.claude.com/en/docs/claude-code/overview)。
 
+### GPU 要求
+
+**一张 8 GB 显存的 NVIDIA 显卡就能跑完整个流程**（CUDA 12.4 驱动）。各步骤按顺序执行，同一时间只有一个模型占显存，最大的是人声分离，峰值 6.7 GB。显卡越多、显存越大，乐器转录越快。
+
+下表是在 H100 上处理一首 4 分钟的歌的实测数据（`nvidia-smi` 记录的单进程峰值，含 CUDA 运行环境本身的占用）：
+
+| 步骤 | 模型 | 显存峰值 | 耗时 |
+|---|---|---:|---:|
+| 分轨·人声/伴奏 | BS-RoFormer 集成 | 6.7 GB | 89 s |
+| 分轨·主唱/和声 | BS-RoFormer karaoke | 4.0 GB | 53 s |
+| 分轨·6 轨 | BS-Roformer-SW | 3.2 GB | 43 s |
+| 节拍 | Beat This! | 0.9 GB | 10 s |
+| 段落 | SongFormer | CPU，不占显存 | 85 s |
+| 和弦 | lv-chordia | 1.0 GB | 15 s |
+| 人声音符（主唱、和声各一次） | GAME | 2.6 GB | 20 s ×2 |
+| 人声音高曲线（主唱、和声各一次） | RMVPE | 1.7 GB | 23 s ×2 |
+| 歌词对齐（主唱、和声各一次） | wav2vec2 CTC + Qwen3-ForcedAligner | 3.1 GB | 19 s ×2 |
+| 乐器转录（每首 5～9 遍） | MuScriptor-large | 4.2 GB / 遍 | 每遍 1～5 min |
+| 钢琴转录 | Transkun | 1.9 GB | 22 s |
+
+**乐器转录是最耗时的一步**：混音、伴奏、各乐器分轨、左右声道分开的分轨各转一遍，每首歌 5～9 遍。这几遍互不依赖，`run.py` 会按每张卡的空闲显存同时跑（每遍预留 5 GB，单卡最多 4 遍）：
+
+- 多张卡（实测）：9 遍同时跑，乐器转录 7 分钟，第 0～4 步合计约 13 分钟
+- 一张 24 GB 的卡（估算）：一次 4 遍，第 0～4 步合计约 15～20 分钟
+- 一张 8 GB 的卡（估算）：一次一遍，第 0～4 步合计约 25～30 分钟
+
+Claude 判定和改编的步骤（Claude Code workflow）不用本地 GPU。
+
 ```bash
 sudo apt install ffmpeg fluidsynth cmake g++ unzip
 git clone https://github.com/lkc233/mimicopy && cd mimicopy

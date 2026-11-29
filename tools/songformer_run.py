@@ -2,11 +2,13 @@
 
 Upstream infer.py runs MuQ + MusicFM in fp32 on 420 s windows inside worker processes, which
 needs more VRAM than the shared GPUs here have free. This runs its in-process --debug path
-(one file, same code) under bf16 autocast. Even so it needs ~7 GB, so with less free VRAM
-set SONGFORMER_DEVICE=cpu; that needs this line in models/SongFormer/src/SongFormer/infer/infer.py:
+(one file, same code) under bf16 autocast. The pipeline runs it on the CPU (pipeline/run.py sets
+SONGFORMER_DEVICE=cpu; a 4-minute song takes about 1.5 minutes). On a GPU it does not finish: the
+bf16 output reaches a numpy conversion ("Got unsupported ScalarType BFloat16") and no file is written.
+SONGFORMER_DEVICE needs this line in models/SongFormer/src/SongFormer/infer/infer.py:
     device = os.environ.get("SONGFORMER_DEVICE", f"cuda:{rank}")
 
-Usage: [SONGFORMER_DEVICE=cpu] python tools/songformer_run.py <audio> <out_dir>
+Usage: SONGFORMER_DEVICE=cpu python tools/songformer_run.py <audio> <out_dir>
 Writes <out_dir>/<audio stem>.json: [{"label", "start", "end"}, ...] in seconds.
 """
 import os

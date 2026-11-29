@@ -58,9 +58,9 @@
 
 ## 已知问题和处理
 
-- **MuScriptor 显存**：原版先按 fp32 把模型放上 GPU 再转精度，峰值超过 5.9 GB。`tools/muscriptor_lowmem.py` 先在 CPU 上转 bf16 再搬上 GPU，只占 2.5 GB 左右。
+- **MuScriptor 显存**：原版先按 fp32 把模型放上 GPU 再转精度，峰值超过 5.9 GB。`tools/muscriptor_lowmem.py` 先在 CPU 上转 bf16 再搬上 GPU，模型本身约 2.5 GB，`nvidia-smi` 实测单进程峰值 4.2 GB（含 CUDA 运行环境）。
 - **MuScriptor 时间偏移**：默认会检测节拍并对齐小节线，输出比音频晚。流程里用 `--detect-tempo false` 拿原始时间，节拍由 Beat This! 定。
-- **SongFormer** 在 GPU 上至少要 7 GB 显存。`tools/songformer_run.py` 设 `SONGFORMER_DEVICE=cpu` 时在 CPU 上跑（`setup.sh` 会给它的 `infer.py` 打一行补丁），一首歌一两分钟。
+- **SongFormer** 在流程里固定用 CPU 跑（`setup.sh` 会给它的 `infer.py` 打一行补丁），一首 4 分钟的歌约 1.5 分钟，不占显存。在 GPU 上用 bf16 推理时，后处理会把 bf16 数据转成 numpy 而报错，不会输出结果。
 - **GAME** 的切分是随机采样的，`tools/run_game.sh` 固定了随机种子，同一输入重跑结果相同。
 - **Transkun、SongFormer、SOME** 需要 `setuptools<81`（还在用 `pkg_resources`）。
 - **歌词**：只支持日语。LRCLIB 按歌名、歌手、时长（差 3 秒以内）匹配，找不到时退回 Whisper 识别，日志里会明确提示。
