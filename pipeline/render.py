@@ -88,6 +88,8 @@ def main():
         # the transcription carries no dynamics: a light metric accent keeps it from sounding flat
         if dyn:
             t.notes, t.control_changes = inst.notes, inst.control_changes
+        elif "vocal" in name:   # a sung line: even, or every bar's downbeat jumps out of the phrase
+            t.notes = [miditoolkit.Note(88, n.pitch, n.start, n.end) for n in inst.notes]
         else:
             t.notes = [miditoolkit.Note(min(127, 84 + (10 if n.start % bar == 0 else 4 if n.start % (bar // 2) == 0 else 0)),
                                         n.pitch, n.start, n.end) for n in inst.notes]

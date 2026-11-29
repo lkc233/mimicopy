@@ -45,6 +45,7 @@ W = Path(sys.argv[1]).resolve()
 OUT = W / "score"
 OUT.mkdir(exist_ok=True)
 LR_MIN_SHARE = 0.1  # in a channel of the 'other' stem, an instrument label with a smaller share of its notes joins the largest
+BACKING_MIN_DB = -20.0   # without a judged backing line, a backing stem this much quieter than the lead holds no backing vocals
 MIN_DUR = 0.05   # seconds; shorter pitched notes are transcription debris (not applied to the vocal part)
 TPQ = 480
 NAMES_SHARP = "C C# D D# E F F# G G# A A# B".split()
@@ -350,8 +351,18 @@ def build_parts(slot_t, bar_t=None):
     nd, parts, stats, lyrics = W / "notes", {}, {}, []
     if (nd / "lead_game.mid").exists() or (nd / "vocal_some.mid").exists():
         parts["vocal"], lyrics, stats["vocal"] = vocal_part(slot_t)
-    if (nd / "backing_llm.json").exists() or (nd / "backing_game.mid").exists():
+    def level(f):   # mean power in dB
+        y = sf.read(f, dtype="float32")[0]
+        return 10 * np.log10((y ** 2).mean() + 1e-12)
+    if (nd / "backing_llm.json").exists():
         parts["backing vocal"], stats["backing vocal"], BACKING_LYRICS[:] = backing_part(slot_t)
+    elif (nd / "backing_game.mid").exists():
+        # the note model finds notes in any leftover (the lead's reverb and bleed): only a real backing stem counts
+        gap = level(W / "sep/backing.wav") - level(W / "sep/lead.wav") if (W / "sep/backing.wav").exists() else 0.0
+        if gap >= BACKING_MIN_DB:
+            parts["backing vocal"], stats["backing vocal"], BACKING_LYRICS[:] = backing_part(slot_t)
+        else:
+            print(f"backing vocal left out: sep/backing.wav is {-gap:.0f} dB below the lead and no backing_llm.json")
     if (nd / "piano_transkun.mid").exists():
         parts["piano"] = to_slots(read_midi(nd / "piano_transkun.mid", only="piano")["piano"], slot_t)
         stats["piano"] = dict(source="Transkun")
