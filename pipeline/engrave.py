@@ -239,7 +239,8 @@ def main():
                 t1 = " |\n      ".join(f"{b}  % {k + 1}" for k, b in enumerate(part_music(hand_chords, False)))
                 if held:
                     t2 = " |\n      ".join(spacers(b) for b in part_music(held, False))
-                    t1 = f"<< {{ \\voiceOne {t1} }}\n      \\new Voice {{ \\voiceTwo {t2} }} >>"
+                    # newlines before the braces: each bar ends with a "% n" comment
+                    t1 = f"<< {{ \\voiceOne {t1}\n      }}\n      \\new Voice {{ \\voiceTwo {t2}\n      }} >>"
                 two.append(t1)
             staves.append(f'  \\new PianoStaff \\with {{ instrumentName = "{label}" shortInstrumentName = "{short}" }} <<\n'
                           + "\n".join(f'    \\new Staff {{\n      \\clef {c} {head}\n      {t} |\n    }}'
