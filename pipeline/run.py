@@ -35,7 +35,7 @@ SW_STEMS = ["vocals", "drums", "bass", "guitar", "piano", "other"]
 STEPS = ["prep", "sep_vocal", "sep_lead", "sep_sw", "beat", "struct", "chord_audio", "vocal", "vocal_f0", "backing", "backing_f0", "lyrics",
          "lyric_align", "backing_lyric_align", "multi", "multi_inst", "multi_stems", "multi_lr", "piano"]
 LR_MAX_CORR = 0.8   # stereo stems whose channels correlate less are two instruments (see multi_lr)
-MUS_MIN_MIB = 4000    # free GPU memory a MuScriptor run needs (the low-memory loader peaks near 2.6 GB)
+MUS_MIN_MIB = 5000    # free GPU memory a MuScriptor run needs (measured peak 4.2 GB per process, CUDA context included)
 MUS_PER_GPU = 4       # at most this many MuScriptor runs share one GPU (decoding is sequential and leaves it mostly idle)
 PIANO_MIN_DB = -40.0  # a stem quieter than this relative to the mix counts as "instrument not in the song"
 
