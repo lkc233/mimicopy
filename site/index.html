@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MimiCopy · 一键扒谱的开源 Agent</title>
+<meta name="description" content="从歌曲音频生成乐队总谱，并改编为钢琴版与小提琴版。开源 Agent 框架。">
+<meta property="og:title" content="MimiCopy · 一键扒谱的开源 Agent">
+<meta property="og:description" content="从歌曲音频生成乐队总谱，并改编为钢琴版与小提琴版。开源 Agent 框架。">
+<meta property="og:image" content="assets/og.png">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎼</text></svg>">
+<style>
+:root{
+  --bg:#f6f1e7; --paper:#fffdf8; --ink:#1d1c22; --sub:#6d675e; --line:#e4dccd;
+  --acc:#e8622a; --acc-soft:#fbe3d6; --dark:#15161b;
+  --r:16px; --shadow:0 10px 30px rgba(60,40,20,.10);
+  --font:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC","Noto Sans CJK SC",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);line-height:1.7;-webkit-font-smoothing:antialiased;accent-color:var(--acc)}
+a{color:inherit}
+.wrap{max-width:1160px;margin:0 auto;padding:0 28px}
+
+/* nav */
+nav{position:sticky;top:0;z-index:20;background:rgba(246,241,231,.85);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;height:60px;gap:28px}
+.logo{font-weight:900;font-size:20px;letter-spacing:-.5px;text-decoration:none}
+.logo span{color:var(--acc)}
+nav .links{display:flex;gap:22px;margin-left:auto;font-size:15px;color:var(--sub)}
+nav .links a{text-decoration:none}
+nav .links a:hover{color:var(--ink)}
+
+/* hero */
+.hero{padding:72px 0 56px}
+.hero .wrap{display:grid;grid-template-columns:1fr 1.15fr;gap:56px;align-items:center}
+.tag{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:700;background:var(--ink);color:var(--bg);padding:4px 14px;border-radius:999px}
+.tag i{font-style:normal;color:#ff9d6b}
+h1{font-size:64px;line-height:1.08;font-weight:900;letter-spacing:-1.5px;margin:20px 0 18px}
+h1 em{font-style:normal;color:var(--acc)}
+.lead{font-size:19px;color:var(--sub);max-width:30em}
+.cta{display:flex;gap:12px;margin-top:30px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:12px 22px;border-radius:12px;font-weight:700;font-size:16px;text-decoration:none;transition:transform .15s,box-shadow .15s}
+.btn:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
+.btn.primary{background:var(--acc);color:#fff}
+.btn.ghost{background:var(--paper);border:1px solid var(--line)}
+.btn svg{width:18px;height:18px}
+.hero-media{border-radius:20px;overflow:hidden;box-shadow:0 24px 60px rgba(60,40,20,.18);background:var(--dark);aspect-ratio:16/9}
+.hero-media img,.hero-media iframe{display:block;width:100%;height:100%;border:0;object-fit:cover}
+
+/* sections */
+section{padding:72px 0}
+.kicker{font-size:14px;font-weight:800;color:var(--acc);letter-spacing:2px}
+h2{font-size:40px;font-weight:900;letter-spacing:-.8px;line-height:1.2;margin:6px 0 14px}
+.intro{color:var(--sub);font-size:17px;max-width:46em}
+
+/* pipeline */
+.flow{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:40px;counter-reset:s}
+.step{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:24px 22px;position:relative}
+.step::before{counter-increment:s;content:"0" counter(s);font-family:var(--mono);font-size:13px;font-weight:700;color:var(--acc)}
+.step h3{font-size:20px;margin:6px 0 8px}
+.step p{font-size:14.5px;color:var(--sub)}
+.step .m{margin-top:14px;display:flex;flex-wrap:wrap;gap:6px}
+.step .m span{font-size:12px;font-family:var(--mono);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:1px 7px;color:var(--sub)}
+.step.llm{background:var(--dark);color:#f3efe6;border-color:var(--dark)}
+.step.llm p{color:#b9b4ab}
+.step.llm .m span{background:#24252c;border-color:#34353d;color:#d8d2c6}
+
+/* demo */
+.tabs{display:flex;gap:8px;margin:36px 0 22px;flex-wrap:wrap}
+.tab{font:inherit;font-weight:800;font-size:16px;padding:10px 20px;border-radius:12px;border:1px solid var(--line);background:var(--paper);cursor:pointer;color:var(--sub)}
+.tab[aria-selected=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:20px;padding:28px;box-shadow:var(--shadow)}
+.panel[hidden]{display:none}
+.ph{display:flex;gap:24px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+.ph h3{font-size:24px;font-weight:900}
+.ph p{color:var(--sub);font-size:15px;max-width:40em;margin-top:4px}
+.dl{display:flex;gap:8px;flex-wrap:wrap}
+.dl a{font-size:14px;font-weight:700;text-decoration:none;padding:7px 14px;border-radius:10px;background:var(--acc-soft);color:#b5441a}
+audio{width:100%;margin:20px 0 18px;height:44px}
+.pages{display:flex;gap:16px;overflow-x:auto;padding:4px 2px 14px;scroll-snap-type:x mandatory}
+.pages img{height:440px;flex:none;border-radius:8px;border:1px solid var(--line);background:#fff;cursor:zoom-in;scroll-snap-align:start;transition:transform .15s}
+.pages img:hover{transform:translateY(-3px)}
+.pages.land img{height:340px}
+.hint{font-size:13px;color:var(--sub)}
+
+/* principles */
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:36px}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:24px}
+.card h3{font-size:18px;margin-bottom:6px}
+.card p{font-size:15px;color:var(--sub)}
+
+/* models */
+.models{display:flex;flex-wrap:wrap;gap:10px;margin-top:30px}
+.models span{background:var(--paper);border:1px solid var(--line);border-radius:999px;padding:7px 16px;font-size:15px;font-weight:600}
+.models span b{color:var(--acc);font-weight:700;margin-right:6px;font-size:13px}
+
+/* quick start */
+pre{background:var(--dark);color:#e9e4da;border-radius:var(--r);padding:24px 26px;overflow-x:auto;font-family:var(--mono);font-size:14px;line-height:1.75;margin-top:30px}
+pre .c{color:#8a857c}
+pre .k{color:#ff9d6b}
+
+footer{border-top:1px solid var(--line);padding:36px 0 48px;color:var(--sub);font-size:14px}
+footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
+
+/* lightbox */
+.lb{position:fixed;inset:0;background:rgba(15,15,18,.88);display:none;align-items:center;justify-content:center;z-index:50;cursor:zoom-out;padding:24px}
+.lb.on{display:flex}
+.lb img{max-width:100%;max-height:100%;border-radius:6px;background:#fff}
+
+@media (max-width:900px){
+  .hero .wrap{grid-template-columns:1fr}
+  h1{font-size:46px}
+  .flow{grid-template-columns:1fr 1fr}
+  .grid3{grid-template-columns:1fr}
+  nav .links{display:none}
+  .pages img{height:320px}.pages.land img{height:240px}
+}
+</style>
+</head>
+<body>
+
+<nav><div class="wrap">
+  <a class="logo" href="#">Mimi<span>Copy</span></a>
+  <div class="links">
+    <a href="#how">原理</a><a href="#demo">试听</a><a href="#models">模型</a><a href="#start">快速开始</a>
+    <a href="https://www.bilibili.com/video/BV1Rq1LzwEMm/">B 站视频</a>
+    <a class="gh" href="https://github.com/lkc233/mimicopy">GitHub</a>
+  </div>
+</div></nav>
+
+<header class="hero"><div class="wrap">
+  <div>
+    <span class="tag">开源 Agent <i>·</i> 耳コピ</span>
+    <h1>从音频到<br><em>乐队总谱</em></h1>
+    <p class="lead">输入一首歌的音频，MimiCopy 输出乐队总谱（主唱、和声、吉他、贝斯、鼓，标注和弦与歌词），并改编为钢琴独奏版和小提琴与钢琴二重奏版，附带与原曲对齐的试听音频。</p>
+    <div class="cta">
+      <a class="btn primary" href="#demo">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>听听效果</a>
+      <a class="btn ghost" href="https://github.com/lkc233/mimicopy">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.3 1.9 1.3 1.1 1.8 2.9 1.3 3.6 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6a4.7 4.7 0 0 1 1.3-3.2c-.2-.3-.6-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17.3 4.6 18.3 5 18.3 5c.7 1.7.3 2.9.1 3.2a4.7 4.7 0 0 1 1.3 3.2c0 4.7-2.8 5.7-5.5 6 .4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5z"/></svg>GitHub</a>
+    </div>
+  </div>
+  <div class="hero-media" id="video"><img src="assets/cover.webp" alt="MimiCopy 封面：Claude 大小姐想要组乐队？"></div>
+</div></header>
+
+<section id="how"><div class="wrap">
+  <div class="kicker">HOW IT WORKS</div>
+  <h2>工作原理</h2>
+  <p class="intro">开源模型负责测量：分轨、节拍、段落、和弦、各声部的音符与音高曲线、歌词时间。Claude 依据这些证据和乐理，判定最终写入谱面的每个音。</p>
+  <div class="flow">
+    <div class="step"><h3>分轨与分析</h3><p>拆出主唱、和声、吉他、贝斯、鼓；找出节拍、段落和和弦。</p>
+      <div class="m"><span>BS-RoFormer</span><span>Beat This!</span><span>SongFormer</span><span>BACHI</span></div></div>
+    <div class="step"><h3>转录</h3><p>每个声部转成音符，人声另测音高曲线，歌词下载后对齐到每个音拍。</p>
+      <div class="m"><span>MuScriptor</span><span>Transkun</span><span>GAME</span><span>RMVPE</span></div></div>
+    <div class="step llm"><h3>Claude 逐小节判定</h3><p>分段并行写谱、自查、全曲统稿。人耳指出的错误会沉淀成通用的判断原则。</p>
+      <div class="m"><span>Claude Code</span><span>workflow</span></div></div>
+    <div class="step"><h3>排版与改编</h3><p>LilyPond 排出总谱；再按原曲配器逐小节改编成钢琴版、小提琴 + 钢琴版，并渲染试听。</p>
+      <div class="m"><span>LilyPond</span><span>sfizz</span><span>Salamander</span></div></div>
+  </div>
+</div></section>
+
+<section id="demo" style="padding-top:24px"><div class="wrap">
+  <div class="kicker">DEMO</div>
+  <h2>效果展示：MyGO!!!!!《春日影》</h2>
+  <p class="intro">下面的谱子和音频都是框架生成的：音频由采样音源渲染，速度和原曲逐小节对齐。点击谱页可以放大。</p>
+
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-p="score">乐队总谱</button>
+    <button class="tab" role="tab" aria-selected="false" data-p="piano">钢琴版</button>
+    <button class="tab" role="tab" aria-selected="false" data-p="duo">小提琴 + 钢琴</button>
+  </div>
+
+  <div class="panel" id="p-score">
+    <div class="ph"><div><h3>乐队总谱</h3><p>主唱、和声、两把吉他、贝斯、鼓，带和弦名和日文歌词。</p></div>
+      <div class="dl"><a href="assets/score/score.pdf">总谱 PDF</a></div></div>
+    <audio controls preload="none" src="assets/audio/score.mp3"></audio>
+    <div class="pages land" data-dir="score" data-n="14"></div>
+  </div>
+  <div class="panel" id="p-piano" hidden>
+    <div class="ph"><div><h3>钢琴版</h3><p>按原曲配器逐小节改编，小节与原曲一一对应。</p></div>
+      <div class="dl"><a href="assets/piano/piano.pdf">钢琴谱 PDF</a></div></div>
+    <audio controls preload="none" src="assets/audio/piano.mp3"></audio>
+    <div class="pages" data-dir="piano" data-n="6"></div>
+  </div>
+  <div class="panel" id="p-duo" hidden>
+    <div class="ph"><div><h3>小提琴 + 钢琴</h3><p>小提琴唱主旋律，钢琴代替乐队。</p></div>
+      <div class="dl"><a href="assets/duo/duo.pdf">总谱 PDF</a><a href="assets/duo/violin.pdf">小提琴分谱 PDF</a></div></div>
+    <audio controls preload="none" src="assets/audio/duo.mp3"></audio>
+    <div class="pages" data-dir="duo" data-n="7"></div>
+  </div>
+  <p class="hint" style="margin-top:12px">完整视频（总谱、特效钢琴、小提琴，曲谱同步）：<a href="https://www.bilibili.com/video/BV1Rq1LzwEMm/">B 站 BV1Rq1LzwEMm</a></p>
+</div></section>
+
+<section id="models" style="padding-top:24px"><div class="wrap">
+  <div class="kicker">OPEN MODELS</div>
+  <h2>开源模型与工具</h2>
+  <p class="intro">除了做判断的 Claude，用到的模型、排版和音源都是开源或免费的，全部本地运行。</p>
+  <div class="models">
+    <span><b>分轨</b>BS-RoFormer · audio-separator</span>
+    <span><b>节拍</b>Beat This!</span>
+    <span><b>段落</b>SongFormer</span>
+    <span><b>和弦</b>BACHI · lv-chordia</span>
+    <span><b>乐器</b>MuScriptor · Transkun</span>
+    <span><b>人声</b>GAME · RMVPE</span>
+    <span><b>歌词</b>LRCLIB · wav2vec2 CTC · Whisper</span>
+    <span><b>排版</b>LilyPond</span>
+    <span><b>音源</b>Salamander Grand Piano · Karoryfer · MuseScore General</span>
+  </div>
+</div></section>
+
+<section id="start" style="padding-top:24px"><div class="wrap">
+  <div class="kicker">GET STARTED</div>
+  <h2>快速开始</h2>
+  <p class="intro">需要 Linux、NVIDIA GPU 和 <a href="https://docs.claude.com/en/docs/claude-code/overview">Claude Code</a>。完整步骤见仓库 README。</p>
+<pre><span class="c"># 安装：Python 环境、模型、LilyPond、音源</span>
+git clone https://github.com/lkc233/mimicopy && cd mimicopy
+./setup.sh
+
+<span class="c"># 第 0–4 步：分轨、节拍、和弦、转录、歌词</span>
+python3 pipeline/run.py song.flac --name mysong --title <span class="k">"曲名"</span> --artist <span class="k">"歌手"</span>
+
+<span class="c"># 在 Claude Code 里让 Claude 逐小节判定人声和乐器，然后出谱</span>
+.venv-mir/bin/python pipeline/score.py work/mysong
+.venv-mir/bin/python pipeline/engrave.py work/mysong     <span class="c"># → score.pdf</span>
+
+<span class="c"># 改编：钢琴版 / 小提琴 + 钢琴</span>
+.venv-mir/bin/python pipeline/piano_build.py work/mysong <span class="c"># → piano.pdf、piano_sync.mp3</span></pre>
+</div></section>
+
+<footer><div class="wrap">
+  <div>MimiCopy · PolyForm Noncommercial 1.0.0 许可，不得商用</div>
+  <div>Demo 原曲：MyGO!!!!!《春日影》</div>
+</div></footer>
+
+<div class="lb" id="lb"><img alt=""></div>
+
+<script>
+// B 站视频发布后填上 BV 号，首屏会换成播放器
+const BVID = "BV1Rq1LzwEMm";
+if (BVID) document.getElementById("video").innerHTML =
+  `<iframe src="https://player.bilibili.com/player.html?bvid=${BVID}&autoplay=0" allowfullscreen></iframe>`;
+
+document.querySelectorAll(".pages").forEach(box => {
+  const {dir, n} = box.dataset;
+  for (let i = 1; i <= +n; i++) {
+    const img = new Image();
+    img.loading = "lazy";
+    img.src = `assets/${dir}/p${String(i).padStart(2, "0")}.webp`;
+    img.alt = `${dir} 第 ${i} 页`;
+    box.appendChild(img);
+  }
+});
+
+const tabs = document.querySelectorAll(".tab");
+tabs.forEach(t => t.addEventListener("click", () => {
+  tabs.forEach(x => x.setAttribute("aria-selected", x === t));
+  document.querySelectorAll(".panel").forEach(p => {
+    const on = p.id === "p-" + t.dataset.p;
+    p.hidden = !on;
+    if (!on) p.querySelector("audio").pause();
+  });
+}));
+
+const lb = document.getElementById("lb");
+document.addEventListener("click", e => {
+  if (e.target.matches(".pages img")) { lb.querySelector("img").src = e.target.src; lb.classList.add("on"); }
+  else if (e.target.closest("#lb")) lb.classList.remove("on");
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape") lb.classList.remove("on"); });
+</script>
+</body>
+</html>

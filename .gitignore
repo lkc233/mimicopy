@@ -1,0 +1,9 @@
+.venv*/
+models/
+work/
+__pycache__/
+soundlib/
+data/
+fonts/*.otf
+third_party/
+.venv*

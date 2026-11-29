@@ -1,0 +1,66 @@
+# 模型与工具
+
+原则：只用开源、免费的模型和工具，不用付费 API，也不用只能在线使用的模型。每一步都选当前能下载到的最好的模型。唯一的例外是判定和改编用的大模型 Claude（通过 Claude Code 运行）。
+
+`setup.sh` 会装好下面所有东西。
+
+## 模型
+
+| 步骤 | 选用 | 许可 |
+|---|---|---|
+| 分轨·人声/伴奏 | audio-separator `vocal_balanced` 预设（unwa BS-RoFormer Resurrection + Big Beta 6X 集成） | MIT（工具）/ 社区权重 |
+| 分轨·主唱/和声 | audio-separator `bs_roformer_karaoke_frazer_becruily`，输入是上一步的人声轨 | MIT（工具）/ 社区权重 |
+| 分轨·6 轨 | jarredou **BS-Roformer-SW**（人声、鼓、贝斯、吉他、钢琴、其他） | 社区权重 |
+| 节拍/强拍 | **Beat This!**（CPJKU） | MIT |
+| 段落 | **SongFormer**（ASLP-lab） | 代码 CC BY 4.0，依赖的 MuQ 权重 **CC BY-NC 4.0** |
+| 和弦·主力 | **BACHI**（符号域，输入转录出的 MIDI） | MIT |
+| 和弦·对照 | lv-chordia（音频域，大词汇量） | MIT |
+| 多乐器转录 | **MuScriptor-large**（Kyutai） | 代码 MIT，权重 **CC BY-NC 4.0** |
+| 钢琴转录 | **Transkun** | MIT |
+| 人声转录 | **GAME** 1.0 large（openvpi） | 代码 MIT，权重未写明许可 |
+| 人声音高曲线 | RMVPE（SOME 自带的权重） | MIT |
+| 歌词 | 从 **LRCLIB** 下载，不靠识别 | 接口免费、不用注册 |
+| 歌词对齐 | `vumichien/wav2vec2-large-xlsr-japanese-hiragana` CTC 强制对齐 + Qwen3-ForcedAligner；注音用 MeCab + UniDic | Apache-2.0 |
+| 歌词识别·后备 | Whisper large-v3，只在下载不到歌词时用 | MIT |
+| 判定、改编 | Claude（Claude Code workflow） | — |
+
+**商用**：MuScriptor 和 SongFormer（因为 MuQ 权重）是 CC BY-NC，不能商用；GAME 的权重商用前要向作者确认。下载的歌词有版权，只放在 `work/<name>/` 下，不进 git。
+
+## 排版和音源
+
+| 用途 | 选用 | 许可 |
+|---|---|---|
+| 五线谱 | LilyPond 2.26 | GPL-3.0 |
+| 谱面日文字体 | Noto Sans JP | SIL OFL 1.1 |
+| 渲染 | sfizz_render（输出改成 32 位浮点）、FluidSynth、ffmpeg | BSD-2 / LGPL / LGPL |
+| 钢琴 | Salamander Grand Piano V3 | CC BY 3.0 |
+| 吉他 | Karoryfer Emilyguitar | CC0 |
+| 贝斯 | Karoryfer Growlybass | CC0 |
+| 鼓 | Karoryfer Big Rusty Drums | CC0 |
+| 小提琴 | MuseScore_General.sf2 | MIT |
+| 弦乐、人声（用长笛代替） | Virtual Playing Orchestra 3 | 免费 |
+
+## 运行环境
+
+每个模型一个虚拟环境，互不干扰。PyTorch 都是 CUDA 12.4 的版本；装错版本不会报错，只会悄悄退回 CPU，非常慢。
+
+| 环境 | 用途 |
+|---|---|
+| `.venv-sep` | audio-separator |
+| `.venv-mus` | MuScriptor |
+| `.venv-mir` | Beat This!、Transkun、lv-chordia、BACHI，以及流程里所有的 Python 脚本 |
+| `.venv-sf` | SongFormer |
+| `.venv-some` | RMVPE |
+| `.venv-game` | GAME |
+| `.venv-align` | 歌词对齐（transformers、MeCab、Qwen3-ASR） |
+
+精确的依赖版本在 `env/<环境名>.txt`。模型代码克隆到 `models/`，权重放在 `models/weights/`，Hugging Face 上的模型第一次运行时自动下载。
+
+## 已知问题和处理
+
+- **MuScriptor 显存**：原版先按 fp32 把模型放上 GPU 再转精度，峰值超过 5.9 GB。`tools/muscriptor_lowmem.py` 先在 CPU 上转 bf16 再搬上 GPU，只占 2.5 GB 左右。
+- **MuScriptor 时间偏移**：默认会检测节拍并对齐小节线，输出比音频晚。流程里用 `--detect-tempo false` 拿原始时间，节拍由 Beat This! 定。
+- **SongFormer** 在 GPU 上至少要 7 GB 显存。`tools/songformer_run.py` 设 `SONGFORMER_DEVICE=cpu` 时在 CPU 上跑（`setup.sh` 会给它的 `infer.py` 打一行补丁），一首歌一两分钟。
+- **GAME** 的切分是随机采样的，`tools/run_game.sh` 固定了随机种子，同一输入重跑结果相同。
+- **Transkun、SongFormer、SOME** 需要 `setuptools<81`（还在用 `pkg_resources`）。
+- **歌词**：只支持日语。LRCLIB 按歌名、歌手、时长（差 3 秒以内）匹配，找不到时退回 Whisper 识别，日志里会明确提示。

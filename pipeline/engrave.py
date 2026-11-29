@@ -1,0 +1,227 @@
+"""Engrave the transcription as staff notation with LilyPond.
+
+Usage: python3 pipeline/engrave.py work/<name>
+Reads score/score.json (from pipeline/score.py); writes score/score.ly and score/score.pdf:
+one staff per part, chord names on top, section names as rehearsal marks, the lyrics under the vocal
+staff as written (kanji and kana, furigana in small type below; backing vocals too), set in the Japanese font in fonts/ (Noto Sans JP, SIL OFL 1.1; download:
+https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/JP/NotoSansJP-Regular.otf); romaji only if it is missing.
+
+A slot is a sixteenth note in both metres. Each part is cut into slices at every note start
+and end inside a bar; a slice is a rest, a note or a chord, tied onward when its pitches carry on.
+"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from exe import LILYPOND
+
+ROOT = Path(__file__).resolve().parent.parent
+FONTS = ROOT / "fonts"
+JP_FONT = "Noto Sans JP" if (FONTS / "NotoSansJP-Regular.otf").exists() else None
+W = Path(sys.argv[1]).resolve()
+D = json.load(open(W / "score/score.json"))
+G = D["grid"]
+S = G["bpb"] * G["div"]                 # slots per bar
+GROUP = G["cell"]                       # slots per beat group: 6 in compound metre, 4 in simple
+NB = len(G["bars"]) - 1
+SHARP = "c cis d dis e f fis g gis a ais b".split()
+FLAT = "c des d es e f ges g as a bes b".split()
+key = D["key"] or dict(tonic=0, mode="major")
+major_tonic = (key["tonic"] + (3 if key["mode"] == "minor" else 0)) % 12
+NAMES = FLAT if major_tonic in (5, 10, 3, 8, 1) else SHARP
+LEN = {1: "16", 2: "8", 3: "8.", 4: "4", 6: "4.", 8: "2", 12: "2.", 16: "1"}
+DRUM = {35: "bd", 36: "bd", 37: "ss", 38: "sn", 40: "sn", 42: "hh", 44: "hhp", 46: "hho", 49: "cymc", 57: "cymc",
+        51: "cymr", 59: "cymr", 53: "rb", 41: "tomfl", 43: "tomfh", 45: "toml", 47: "tomml", 48: "tommh", 50: "tomh"}
+KANA = dict(zip("あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん"
+                "がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽっー",
+                "a i u e o ka ki ku ke ko sa shi su se so ta chi tsu te to na ni nu ne no ha hi fu he ho ma mi mu me mo "
+                "ya yu yo ra ri ru re ro wa o n ga gi gu ge go za ji zu ze zo da ji zu de do ba bi bu be bo pa pi pu pe po ' -".split()))
+SMALL = dict(zip("ゃゅょぁぃぅぇぉ", "ya yu yo a i u e o".split()))
+
+
+def romaji(text):
+    out = []
+    for c in text:
+        if c in SMALL and out:                              # きゃ kya, しゃ sha, ふぁ fa
+            stem = out[-1][:-1]
+            out[-1] = stem + (SMALL[c][-1] if stem in ("sh", "ch", "j") or c not in "ゃゅょ" else SMALL[c])
+        else:
+            out.append(KANA.get(c, c))
+    return "".join(out)
+
+
+def lyric_lines(name, notes, text):
+    """Two Lyrics lines under a sung part: the lyrics as written (kanji and kana; a kanji word stands under its first
+    note with an extender over the notes of its reading) and, in small type, the furigana of the kanji."""
+    main, ruby = [], []
+    for i, (a, _, _) in enumerate(notes):
+        t, r = text.get(a, ("", ""))
+        nxt = text.get(notes[i + 1][0], ("", "")) if i + 1 < len(notes) else ("", "")
+        cont = not nxt[0] and nxt[1]                # the next note sings more of this kanji word
+        main.append((f'"{t}"' if t else "_") + (" __" if t and cont else ""))
+        ruby.append(f'"{r}"' if r else "_")
+    out = [f'  \\new Lyrics \\lyricsto "{name}" {{ {" ".join(main)} }}']
+    if any(r != "_" for r in ruby):
+        out.append(f'  \\new Lyrics \\with {{ \\override LyricText.font-size = #-3 }} \\lyricsto "{name}" {{ {" ".join(ruby)} }}')
+    return out
+
+
+def ly_pitch(p):
+    o = p // 12 - 4
+    return NAMES[p % 12] + ("'" * o if o > 0 else "," * -o)
+
+
+def split(pos, n):
+    """Cut n slots starting at bar position pos into printable note values that respect the beat groups."""
+    out = []
+    while n:
+        if pos % 2:
+            v = 1
+        elif GROUP == 6:                                    # compound: never cross a dotted-quarter line
+            g, room = pos % 6, min(n, 6 - pos % 6)
+            v = (12 if pos == 0 and n >= 12 and S == 12 else 6 if g == 0 and n >= 6 else
+                 4 if room >= 4 else 3 if g == 0 and room >= 3 else 2 if room >= 2 else 1)
+        else:                                               # simple: a value starts on a multiple of itself
+            room = min(n, S - pos)
+            ok = [x for x in (16, 8, 4, 2, 1) if x <= room and pos % x == 0]
+            ok += [x for x in (12, 6, 3) if x <= room and pos % (x // 3 * 4) == 0]
+            v = max(ok)
+        out.append((pos, v))
+        pos, n = pos + v, n - v
+    return out
+
+
+def part_music(notes, drum):
+    """Notes [(start slot, pitch, length)] -> list of bars, each a LilyPond string."""
+    by_bar = [[] for _ in range(NB)]
+    for a, p, d in notes:
+        while d > 0 and a < NB * S:                         # cut at bar lines, remember the tie
+            k, pos = divmod(a, S)
+            n = min(d, S - pos)
+            by_bar[k].append((pos, pos + n, DRUM.get(p, "tomml") if drum else p, d > n))
+            a, d = a + n, d - n
+    bars = []
+    for ev in by_bar:
+        if not ev:
+            bars.append(f"R1*{G['bpb']}/{G['unit']}")
+            continue
+        cuts = sorted({0, S} | {e[0] for e in ev} | {e[1] for e in ev})
+        toks = []
+        for a, z in zip(cuts, cuts[1:]):
+            on = [e for e in ev if e[0] <= a and e[1] >= z]
+            ps = sorted({e[2] for e in on}, key=lambda x: (str(type(x)), x))
+            pieces = split(a, z - a)
+            for i, (pos, v) in enumerate(pieces):
+                if not ps:
+                    toks.append("r" + LEN[v])
+                    continue
+                last = i == len(pieces) - 1
+                tied = [(not last) or any(e[2] == p and (e[1] > z or (e[1] == z == S and e[3])) for e in on) for p in ps]
+                if drum:
+                    tied = [False] * len(ps)
+                    if i:                                   # a drum hit has no length: rest after the stroke
+                        toks.append("r" + LEN[v])
+                        continue
+                names = [(p if drum else ly_pitch(p)) + ("~" if t and len(ps) > 1 else "") for p, t in zip(ps, tied)]
+                body = names[0].rstrip("~") if len(ps) == 1 else "<" + " ".join(names) + ">"
+                toks.append(body + LEN[v] + ("~" if len(ps) == 1 and tied[0] else ""))
+        bars.append(" ".join(toks))
+    return bars
+
+
+def chord_ly(name, v):
+    if name == "N":
+        return "r" + LEN[v]
+    name, _, bass = name.partition("/")
+    n = 2 if len(name) > 1 and name[1] in "#b" else 1
+    spell = lambda x: NAMES[("C D EF G A B".index(x[0]) + (x[1:] == "#") - (x[1:] == "b")) % 12]
+    qual = {"": "", "m": ":m", "7": ":7", "maj7": ":maj7", "m7": ":m7", "sus4": ":sus4", "sus2": ":sus2",
+            "dim": ":dim", "5": ":1.5"}.get(name[n:], "")
+    return spell(name[:n]) + LEN[v] + qual + (f"/{spell(bass)}" if bass else "")
+
+
+def main():
+    sec = {s["bar"]: s["label"] for s in D["sections"]}
+    cpb = S // GROUP
+    chords, marks = [], []
+    for k in range(NB):
+        chords.append(" ".join(chord_ly(c["main"], GROUP) for c in D["chords"][k * cpb:(k + 1) * cpb]))
+        marks.append((f'\\mark \\markup \\box "{sec[k]}" ' if k in sec else "") + f"s1*{G['bpb']}/{G['unit']}")
+    mode = "\\" + key["mode"]
+    beat = "4." if GROUP == 6 else "4"
+    bpm = round(60 / (G["period"] / cpb))
+    head = f"\\key {NAMES[key['tonic']]} {mode} \\time {G['bpb']}/{G['unit']}"
+    staves = []
+    order = sorted(D["parts"], key=lambda n: (n == "drums", "bass" in n, n != "vocal"))
+    TEXT = {}                                                # part -> {slot: (text, ruby)}
+    if JP_FONT and D.get("lyrics_text"):
+        for part, rows in D["lyrics_text"].items():
+            TEXT[part] = {a: (t, r) for a, t, r in rows}
+    else:                                                    # kana from the notes, as romaji without the font
+        for part, key_ in (("vocal", "lyrics"), ("backing vocal", "backing_lyrics")):
+            if D.get(key_):
+                TEXT[part] = {a: ((t if JP_FONT else romaji(t)) if t.strip("っー") else "", "") for a, t in D[key_]}
+    for name in order:
+        notes = D["parts"][name]
+        if not notes:
+            continue
+        drum = name == "drums"
+        bars = part_music(notes, drum)
+        label = name.replace("_", " ")
+        short = "".join(w[0] for w in label.split()).upper()
+        body = " |\n    ".join(f"{b}  % {k + 1}" for k, b in enumerate(bars))
+        if drum:
+            staves.append(f'  \\new DrumStaff \\with {{ instrumentName = "{label}" shortInstrumentName = "{short}" }} '
+                          f'\\drummode {{\n    \\time {G["bpb"]}/{G["unit"]}\n    {body} |\n  }}')
+        else:
+            ps = sorted(p for _, p, _ in notes)
+            med = ps[len(ps) // 2]
+            clef = "bass" if med < 52 else '"treble_8"' if med < 62 else "treble"
+            voice = f'\\new Voice = "{name}" ' if name in TEXT else ""
+            staves.append(f'  \\new Staff \\with {{ instrumentName = "{label}" shortInstrumentName = "{short}" }} '
+                          f'{voice}{{\n    \\clef {clef} {head}\n    {body} |\n  }}')
+            if name in TEXT:
+                staves += lyric_lines(name, notes, TEXT[name])
+    font = (f'#(ly:font-config-add-directory "{FONTS}/")\n' if JP_FONT else "")
+    meta = json.load(open(W / "meta.json", encoding="utf-8")) if (W / "meta.json").exists() else {}
+    title = meta.get("title") if JP_FONT else None
+    title, artist = (title or W.name), (meta.get("artist", "") if JP_FONT or meta.get("artist", "").isascii() else "")
+    jp = (lambda t, size=0: f'\\markup \\override #\'(font-name . "{JP_FONT}") \\fontsize #{size} "{t}"') if JP_FONT else \
+        (lambda t, size=0: f'"{t}"')
+    lyr = f'\\context {{ \\Lyrics \\override LyricText.font-name = "{JP_FONT}" }}' if JP_FONT else ""
+    ly = f'''\\version "2.24.0"
+\\header {{ title = {jp(title, 3)} subtitle = {jp(artist)} subsubtitle = "transcription (automatic, unedited)" tagline = ##f }}
+\\paper {{ #(set-paper-size "a4" 'landscape) indent = 32\\mm short-indent = 10\\mm }}
+#(set-global-staff-size 14)
+{font}\\score {{
+  <<
+  \\new ChordNames {{ \\set chordChanges = ##t \\chordmode {{
+    {" | ".join(chords)} |
+  }} }}
+  \\new Dynamics {{ \\tempo {beat} = {bpm}
+    {" ".join(marks)}
+  }}
+{chr(10).join(staves)}
+  >>
+  \\layout {{
+    \\context {{ \\Score \\override BarNumber.break-visibility = ##(#f #t #t) barNumberVisibility = #(every-nth-bar-number-visible 4) }}
+    \\context {{ \\Staff \\RemoveEmptyStaves }}
+    \\context {{ \\DrumStaff \\RemoveEmptyStaves }}
+    {lyr}
+  }}
+}}
+'''
+    (W / "score/score.ly").write_text(ly)
+    r = subprocess.run([str(LILYPOND), "-dno-point-and-click", "-o", str(W / "score/score"), str(W / "score/score.ly")],
+                       capture_output=True, text=True)
+    (W / "score/engrave.log").write_text(r.stderr)
+    bad = [l for l in r.stderr.splitlines() if "error" in l.lower() or "warning" in l.lower()]
+    print(f"lilypond exit {r.returncode}, {len(bad)} warnings/errors (score/engrave.log)")
+    for l in bad[:15]:
+        print("  ", l[:200])
+    print("wrote", W / "score/score.pdf")
+
+
+if __name__ == "__main__":
+    main()

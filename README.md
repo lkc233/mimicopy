@@ -1,0 +1,129 @@
+<p align="center">
+  <img src="site/assets/banner.jpg" alt="MimiCopy" width="820">
+</p>
+
+<h1 align="center">MimiCopy</h1>
+
+<p align="center">
+  <b>从歌曲音频生成乐队总谱，并改编为钢琴版与小提琴版</b>
+</p>
+
+<p align="center">
+  <a href="https://lkc233.github.io/mimicopy/"><b>🎧 在线试听 Demo</b></a> ·
+  <a href="https://www.bilibili.com/video/BV1Rq1LzwEMm/"><b>📺 B 站视频</b></a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="docs/TRANSCRIPTION.md">扒谱流程</a> ·
+  <a href="docs/PIANO.md">钢琴改编</a> ·
+  <a href="docs/DUO.md">小提琴 + 钢琴</a>
+</p>
+
+<p align="center">
+  <img alt="license" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-e8622a">
+  <img alt="python" src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-1d1c22">
+  <img alt="claude code" src="https://img.shields.io/badge/agent-Claude%20Code-e8622a">
+  <img alt="lilypond" src="https://img.shields.io/badge/engraving-LilyPond-1d1c22">
+</p>
+
+---
+
+**MimiCopy**（耳コピ，日语「扒谱」）是一个开源的扒谱与改编 Agent 框架。输入一首歌的音频，输出：
+
+1. **乐队总谱**：主唱、和声、吉他、贝斯、鼓各声部的五线谱，标注和弦与歌词。
+2. **改编谱**：按原曲配器逐小节改编的钢琴独奏版，以及小提琴与钢琴二重奏版。
+
+每份谱都附带与原曲逐小节对齐的试听音频。
+
+## 效果展示
+
+用 MyGO!!!!!《春日影》实测：谱子和试听见 **[Demo 页面](https://lkc233.github.io/mimicopy/)**，曲谱同步视频（总谱、特效钢琴、小提琴 + 钢琴）见 **[B 站](https://www.bilibili.com/video/BV1Rq1LzwEMm/)**。
+
+| 乐队总谱 | 钢琴版 | 小提琴 + 钢琴 |
+|:---:|:---:|:---:|
+| <img src="site/assets/score/p02.webp" width="260"> | <img src="site/assets/piano/p02.webp" width="190"> | <img src="site/assets/duo/p02.webp" width="190"> |
+| 主唱、和声、吉他、贝斯、鼓<br>和弦名 + 日文歌词 | 按原曲配器逐小节还原 | 小提琴唱旋律<br>钢琴代替乐队 |
+
+## 工作原理
+
+开源模型负责测量：分轨、节拍、段落、和弦、各声部的音符与音高曲线、歌词时间。Claude 依据这些证据和乐理，判定最终写入谱面的每个音。
+
+```
+音频
+ ├─ 分轨       BS-RoFormer：主唱 / 和声 / 吉他 / 贝斯 / 鼓 / 其他
+ ├─ 分析       Beat This! 节拍 · SongFormer 段落 · BACHI + lv-chordia 和弦
+ ├─ 转录       MuScriptor 乐器 · Transkun 钢琴 · GAME + RMVPE 人声 · 歌词下载并对齐到每个音拍
+ │
+ ├─ Claude    分段并行判定每个音：对照音高曲线、音符模型、歌词、和弦、重复段 → 自查 → 全曲统稿
+ │
+ ├─ 总谱       量化到小节网格，LilyPond 排版，采样音源渲染试听
+ └─ 改编       Claude 逐小节写钢琴版 / 小提琴 + 钢琴版 → 程序检查（音域、手型、和声、忠于原曲）→ 听 → 改
+```
+
+## 快速开始
+
+需要：Linux、NVIDIA GPU（CUDA 12.4 驱动，显存 8 GB 以上）、[uv](https://docs.astral.sh/uv/)、[Claude Code](https://docs.claude.com/en/docs/claude-code/overview)。
+
+```bash
+sudo apt install ffmpeg fluidsynth cmake g++ unzip
+git clone https://github.com/lkc233/mimicopy && cd mimicopy
+./setup.sh        # Python 环境、模型、LilyPond、sfizz、音源、字体，约 40 GB
+```
+
+### 扒谱
+
+```bash
+N=mysong
+
+# 1. 分轨、节拍、段落、和弦、转录，下载并对齐歌词
+python3 pipeline/run.py song.flac --name $N --title "曲名" --artist "歌手"
+
+# 2. 建小节网格（Claude 判定时要用到小节线）
+.venv-mir/bin/python pipeline/score.py work/$N
+
+# 3. 在 Claude Code 里运行 workflow，由 Claude 判定主唱、和声和乐器：
+#    pipeline/llm/vocal_transcribe.js（主唱、和声）、pipeline/llm/inst_transcribe.js（乐器）
+#    参数见 docs/TRANSCRIPTION.md 的「处理一首新歌」
+
+# 4. 合入 Claude 的判定结果，排版并渲染试听
+.venv-mir/bin/python pipeline/score.py work/$N
+.venv-mir/bin/python pipeline/engrave.py work/$N     # → work/$N/score/score.pdf
+.venv-mir/bin/python pipeline/render.py work/$N      # → score.mp3、compare.mp3（左原曲，右扒谱）
+```
+
+### 改编
+
+```bash
+# 1. 按曲式分段（输出给第 2 步的 workflow 当参数）
+.venv-mir/bin/python pipeline/piano_build.py work/$N --sections   # 小提琴版：duo_build.py
+
+# 2. 在 Claude Code 里运行 workflow，由 Claude 逐段写谱：
+#    pipeline/llm/piano_arrange.js（钢琴版）、pipeline/llm/duo_arrange.js（小提琴 + 钢琴）
+
+# 3. 拼接、排版并渲染试听
+.venv-mir/bin/python pipeline/piano_build.py work/$N   # → piano.pdf、piano_sync.mp3
+.venv-mir/bin/python pipeline/duo_build.py work/$N     # → duo.pdf、violin.pdf、duo_sync.mp3
+```
+
+试听后按反馈修改：运行 `pipeline/llm/piano_revise.js` 或 `duo_revise.js`。详见 [docs/PIANO.md](docs/PIANO.md)、[docs/DUO.md](docs/DUO.md)。
+
+## 项目结构
+
+```
+pipeline/          流程：run.py（第 0–4 步）、score.py、engrave.py、render.py、piano_build.py、duo_build.py
+pipeline/llm/      Claude Code workflow 和判断原则（*_guide.md）
+tools/             证据表、检查器、歌词下载与对齐等
+docs/              各部分的设计文档
+env/               每个 Python 环境的精确依赖
+site/              Demo 网页
+work/<歌名>/        每首歌的音频、中间结果、谱和试听（不进 git）
+```
+
+## 适用范围
+
+- 歌词对齐和判断原则里的日语部分只适用于日语歌；其他步骤和语言无关。
+- 判定和改编步骤通过 Claude Code 的 workflow 运行。
+
+## 许可证
+
+本项目采用 [PolyForm Noncommercial 1.0.0](LICENSE.md) 许可：可用于个人、学习、研究及非营利用途，不得用于商业用途。
+
+用到的模型和音源各有许可，见 [docs/MODELS.md](docs/MODELS.md)。
