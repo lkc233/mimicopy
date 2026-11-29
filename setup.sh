@@ -130,8 +130,12 @@ if want soundlib; then
   if [ ! -f soundlib/musescore-general/MuseScore_General.sf2 ]; then
     say "MuseScore_General.sf2 (violin)"
     mkdir -p soundlib/musescore-general
-    curl -L --fail -o soundlib/musescore-general/MuseScore_General.sf2 \
-      https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf2
+    # some proxies refuse HTTPS to this host: fall back to plain HTTP
+    for proto in https http; do
+      curl -L --fail -o soundlib/musescore-general/MuseScore_General.sf2 \
+        $proto://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf2 && break
+    done
+    [ -s soundlib/musescore-general/MuseScore_General.sf2 ] || { echo "!! MuseScore_General.sf2 download failed"; exit 1; }
   fi
   if [ ! -d soundlib/Virtual-Playing-Orchestra3/libs ]; then
     say "Virtual Playing Orchestra 3 (about 600 MB)"

@@ -7,9 +7,9 @@ Usage: .venv-mir/bin/python pipeline/vocal.py <notes.mid> <f0.npy> [lyrics_align
   out.json           [[onset_sec, offset_sec, midi_pitch, mora], ...]; printed as a table without -o
 pipeline/score.py calls refine() directly.
 
-The note model decides segmentation and pitch. Each rule below was tried on the GTSinger dev split
-(tools/vocal_ablate.py, numbers in docs/MODELS.md); RULES holds the outcome, the others stay as switches
-so that the table can be reproduced: refine(..., rules=dict(RULES, split=True)).
+The note model decides segmentation and pitch. Each rule below was evaluated on the GTSinger dev split (dry
+Japanese singing with labelled notes); RULES holds the outcome, and the rules that are off stay as switches:
+refine(..., rules=dict(RULES, split=True)).
   add    ON   a mora that starts outside every note gets one, from its start to the next mora or note.
               Pitch: the median f0 where the stretch is voiced; a whispered mora takes the pitch of the
               following note (else the preceding one). Not when the following note starts within EARLY and
