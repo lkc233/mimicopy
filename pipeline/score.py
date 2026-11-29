@@ -376,12 +376,13 @@ def build_parts(slot_t):
     # give one part per channel (<stem>_L, <stem>_R). The 'other' stem collects every remaining instrument, so a channel
     # can still hold several: there the model's instrument labels split the channel (other_<label>_L ...), a label
     # with less than LR_MIN_SHARE of the channel's notes joining the largest; a channel left with one label is other_L.
+    lr_made = set()   # parts made here: the 'other' stem must not drop the guitar_L, bass_R ... of the stems before it
     for s in ("guitar", "bass", "piano", "other"):
         lr = [nd / f"stem_{s}_{c}_muscriptor.mid" for c in "LR"]
         if not all(f.exists() for f in lr):
             continue
         drop = [s] if s != "other" else [k for k in parts if k not in ("vocal", "backing vocal", "drums", "guitar",
-                                                                       "bass", "piano") and not k.startswith("other_")]
+                                                                       "bass", "piano") and k not in lr_made]
         for c, f in zip("LR", lr):
             run = read_midi(f, only=s if s != "other" else None)
             groups = {k: v for k, v in run.items() if k not in ("drums", "vocal") and v}
@@ -401,6 +402,7 @@ def build_parts(slot_t):
                 keep = [n for n in q if stem.supported(slot_t[n[0]], slot_t[min(n[0] + n[2], len(slot_t) - 1)], n[1])]
                 stats[name]["dropped_no_energy_in_stem"] = len(q) - len(keep)
                 parts[name] = inst_llm(name, keep, len(slot_t) - 1, stats[name])
+                lr_made.add(name)
         for fam in drop:
             parts.pop(fam, None)
             stats.pop(fam, None)
