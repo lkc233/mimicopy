@@ -94,6 +94,24 @@ def split(pos, n):
     return out
 
 
+def clean_hand(notes):
+    """Display only: a played piano hand as it would be written. Notes starting in the same slot are one chord; a
+    chord lasts until the hand's next chord or the bar line, whichever is first (the pedal's ring is not written as
+    length, so chords no longer overlap and tie into each other), shortened to the nearest written length (LEN).
+    The MIDI and the rendering keep the played lengths."""
+    chords = {}
+    for a, p, d in notes:
+        c = chords.setdefault(a, [set(), 0])
+        c[0].add(p)
+        c[1] = max(c[1], d)
+    on, out = sorted(chords), []
+    for i, a in enumerate(on):
+        room = min(on[i + 1] - a if i + 1 < len(on) else S, S - a % S)
+        d = max(v for v in LEN if v <= min(chords[a][1], room))
+        out += [(a, p, d) for p in sorted(chords[a][0])]
+    return out
+
+
 def part_music(notes, drum):
     """Notes [(start slot, pitch, length)] -> list of bars, each a LilyPond string."""
     by_bar = [[] for _ in range(NB)]
@@ -186,7 +204,8 @@ def main():
             label, short = ENG[name]
         body = " |\n    ".join(f"{b}  % {k + 1}" for k, b in enumerate(bars))
         if "piano" in name:   # grand staff: from middle C up for the right hand, below it for the left
-            hands = [("treble", [n for n in notes if n[1] >= 60]), ("bass", [n for n in notes if n[1] < 60])]
+            hands = [("treble", clean_hand([n for n in notes if n[1] >= 60])),
+                     ("bass", clean_hand([n for n in notes if n[1] < 60]))]
             two = [" |\n      ".join(f"{b}  % {k + 1}" for k, b in enumerate(part_music(h, False))) for _, h in hands]
             staves.append(f'  \\new PianoStaff \\with {{ instrumentName = "{label}" shortInstrumentName = "{short}" }} <<\n'
                           + "\n".join(f'    \\new Staff {{\n      \\clef {c} {head}\n      {t} |\n    }}'
