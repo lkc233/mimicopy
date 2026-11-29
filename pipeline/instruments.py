@@ -501,8 +501,8 @@ def inventory_parts(inv):
 
 
 def part_notes(W, ip, bar_t):
-    """[(start, end, pitch)] in seconds for an inventory part: its track's note-model runs on its sources (a stem
-    split into channels uses both channel runs for 'LR'), drum notes for a drums track and pitched ones otherwise,
+    """[(start, end, pitch)] in seconds for an inventory part: its track's note-model runs on its sources (the
+    whole-stem run for 'LR', a channel run for 'L' / 'R'), drum notes for a drums track and pitched ones otherwise,
     inside the part's pitch range and the track's bars (one bar of margin). bar_t: bar line times."""
     import numpy as np
     import pretty_midi   # only the score tools need these
@@ -513,9 +513,12 @@ def part_notes(W, ip, bar_t):
     else:
         for c in ip["sources"]:
             s, ch = c["src"], c.get("ch", "LR")
+            whole = nd / f"stem_{s}_muscriptor.mid"
             lr = [nd / f"stem_{s}_{x}_muscriptor.mid" for x in "LR"]
+            # both channels: the run on the whole stem (the two channel runs of one instrument repeat each other's
+            # notes a slot apart); the channel runs only when there is no whole-stem run
             files += ([nd / f"stem_{s}_{ch}_muscriptor.mid"] if ch in ("L", "R")
-                      else lr if all(f.exists() for f in lr) else [nd / f"stem_{s}_muscriptor.mid"])
+                      else [whole] if whole.exists() else lr)
     keep = ranges_to_set(ip["bars"])
     keep |= {b - 1 for b in keep} | {b + 1 for b in keep}
     lo, hi = ip["range"] or (0, 127)

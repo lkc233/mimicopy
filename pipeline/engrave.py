@@ -203,7 +203,10 @@ def main():
         if name in ENG:
             label, short = ENG[name]
         body = " |\n    ".join(f"{b}  % {k + 1}" for k, b in enumerate(bars))
-        if "piano" in name:   # grand staff: from middle C up for the right hand, below it for the left
+        low = sum(n[1] < 55 for n in notes) / len(notes)   # share below G3 / from E4 up
+        high = sum(n[1] >= 64 for n in notes) / len(notes)
+        if not drum and name not in TEXT and ("piano" in name or (low >= 0.15 and high >= 0.15 and "guitar" not in name)):
+            # grand staff (piano, or a part wide enough to need both clefs; guitar keeps its single treble_8 staff): middle C and up on the treble staff
             hands = [("treble", clean_hand([n for n in notes if n[1] >= 60])),
                      ("bass", clean_hand([n for n in notes if n[1] < 60]))]
             two = [" |\n      ".join(f"{b}  % {k + 1}" for k, b in enumerate(part_music(h, False))) for _, h in hands]
