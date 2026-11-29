@@ -21,7 +21,9 @@ import os
 import shutil
 import subprocess
 import sys
+import queue
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from exe import FFMPEG
@@ -33,24 +35,34 @@ SW_STEMS = ["vocals", "drums", "bass", "guitar", "piano", "other"]
 STEPS = ["prep", "sep_vocal", "sep_lead", "sep_sw", "beat", "struct", "chord_audio", "vocal", "vocal_f0", "backing", "backing_f0", "lyrics",
          "lyric_align", "backing_lyric_align", "multi", "multi_inst", "multi_stems", "multi_lr", "piano"]
 LR_MAX_CORR = 0.8   # stereo stems whose channels correlate less are two instruments (see multi_lr)
+MUS_MIN_MIB = 4000    # free GPU memory a MuScriptor run needs (the low-memory loader peaks near 2.6 GB)
+MUS_PER_GPU = 4       # at most this many MuScriptor runs share one GPU (decoding is sequential and leaves it mostly idle)
 PIANO_MIN_DB = -40.0  # a stem quieter than this relative to the mix counts as "instrument not in the song"
 
 ENV = dict(os.environ, PATH=f"{FFMPEG.parent}:{os.environ['PATH']}")
 
 
-def free_gpu():
-    """Index of the GPU with the most free memory (the machine is shared)."""
+def gpu_free():
+    """[(index, free MiB)] of all GPUs, most free first (the machine is shared)."""
     out = subprocess.run(["nvidia-smi", "--query-gpu=index,memory.free", "--format=csv,noheader,nounits"],
                          capture_output=True, text=True, check=True).stdout
-    idx, free = max((l.split(", ") for l in out.strip().splitlines()), key=lambda x: int(x[1]))
+    return sorted(((i, int(f)) for i, f in (l.split(", ") for l in out.strip().splitlines())), key=lambda x: -x[1])
+
+
+def free_gpu():
+    """Index of the GPU with the most free memory."""
+    idx, free = gpu_free()[0]
     print(f"    gpu {idx} ({free} MiB free)", flush=True)
     return idx
 
 
 def sh(cmd, log, gpu=False, cwd=ROOT, stdout=None, fatal=True, **env):
+    """gpu: False, True (the GPU with the most free memory) or a GPU index to run on."""
     e = dict(ENV, **env)
-    if gpu:
+    if gpu is True:
         e["CUDA_VISIBLE_DEVICES"] = free_gpu()
+    elif gpu is not False:
+        e["CUDA_VISIBLE_DEVICES"] = str(gpu)
     with open(log, "w") as lf:
         r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=e, stderr=lf,
                            stdout=open(stdout, "w") if stdout else lf)
@@ -214,12 +226,18 @@ def main():
            logs / "backing_lyric_align.log", gpu=True, fatal=False)
         done()
 
+    # MuScriptor runs are collected first and then run together: they do not depend on each other. Each GPU takes as
+    # many runs at once as its free memory holds (MUS_MIN_MIB each, at most MUS_PER_GPU); with room for only one run
+    # in total they run one after another as before
+    mus_jobs = []
+
     def muscriptor(name, wav, out):
-        if step(name, [out]):
-            # --detect-tempo false keeps note times in audio seconds; the bar grid comes from Beat This!
-            sh([ROOT / ".venv-mus/bin/python", ROOT / "tools/muscriptor_lowmem.py", "transcribe", wav, "-m", "large",
-                "--dtype", "bfloat16", "-d", "cuda", "--detect-tempo", "false", "-o", out], logs / f"{out.stem}.log", gpu=True)
-            done()
+        if name not in a.steps.split(","):
+            return
+        if not a.force and out.exists():
+            print(f"[{name}] {out.name} up to date", flush=True)
+            return
+        mus_jobs.append((name, wav, out))
 
     # the same model on three views of the song: each run finds notes the others miss (score.py merges them)
     muscriptor("multi", mix, W / "notes/mix_muscriptor.mid")
@@ -243,6 +261,38 @@ def main():
             for c in "LR":
                 lr_corr(sw[s], write=c)
                 muscriptor("multi_lr", W / f"sep/sw/{s}_{c}.wav", W / f"notes/stem_{s}_{c}_muscriptor.mid")
+    if mus_jobs:
+        room = {i: min(MUS_PER_GPU, f // MUS_MIN_MIB) for i, f in gpu_free()}
+        # round robin: one run on every GPU with room before a second run on any of them
+        slots = [i for k in range(MUS_PER_GPU) for i, n in room.items() if n > k][:len(mus_jobs)] or [free_gpu()]
+        print(f"[muscriptor] {len(mus_jobs)} runs, {len(slots)} at a time on GPU(s) "
+              + ", ".join(f"{g}x{slots.count(g)}" for g in dict.fromkeys(slots)), flush=True)
+        pool = queue.Queue()
+        for g in slots:
+            pool.put(g)
+
+        def run_mus(job):
+            name, wav, out = job
+            g = pool.get()
+            try:
+                t0 = time.time()
+                # --detect-tempo false keeps note times in audio seconds; the bar grid comes from Beat This!
+                ok = sh([ROOT / ".venv-mus/bin/python", ROOT / "tools/muscriptor_lowmem.py", "transcribe", wav, "-m",
+                         "large", "--dtype", "bfloat16", "-d", "cuda", "--detect-tempo", "false", "-o", out],
+                        logs / f"{out.stem}.log", gpu=g, fatal=False)
+                print(f"[{name}] {out.name} {'done' if ok else 'FAILED'} in {time.time() - t0:.0f}s on gpu {g}", flush=True)
+                return ok, out
+            finally:
+                pool.put(g)
+
+        t0 = time.time()
+        with ThreadPoolExecutor(len(slots)) as ex:
+            results = list(ex.map(run_mus, mus_jobs))
+        failed = [o.name for ok, o in results if not ok]
+        if failed:
+            sys.exit(f"MuScriptor failed for {', '.join(failed)}, see {logs}")
+        print(f"[muscriptor] all done in {time.time() - t0:.0f}s", flush=True)
+
     if "piano" in a.steps.split(",") and sw["piano"].exists():
         level = rel_db(sw["piano"], mix)
         if level < PIANO_MIN_DB:
