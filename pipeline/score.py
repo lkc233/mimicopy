@@ -158,6 +158,25 @@ def onset_bias(notes, slot_t):
     return med if abs(med) > 0.25 * float(np.median(np.diff(slot_t))) else 0.0
 
 
+def attack_lag(notes, stem, window):
+    """Per note of a note-model run [(start, end, pitch)]: how much later than the model's onset the stem's energy
+    at that pitch rises, in seconds - the median over the notes with a clear rise (> 10 dB, A3 and up, where the
+    spectrogram is sharp in time) that start within `window` seconds, or over the whole run where those are fewer
+    than 6. A model reports a slow attack (bowed strings, pads) at its very start, earlier in a legato passage than
+    in a marked one; the caller adds the lag before to_slots so the note lands where it is heard."""
+    R = [(n[0], stem.rise(n[0], n[2])) for n in notes if n[2] >= 57]
+    R = [(s, r[0]) for s, r in R if r and r[1] > 10]
+    if len(R) < 12:
+        return [0.0] * len(notes)
+    on, lag = np.array([s for s, _ in R]), np.array([d for _, d in R])
+    whole = float(np.median(lag))
+    out = []
+    for n in notes:
+        m = np.abs(on - n[0]) <= window
+        out.append(float(np.median(lag[m])) if m.sum() >= 6 else whole)
+    return out
+
+
 def cut_overlaps(q):
     last = {}
     for i, (a, p, d) in enumerate(q):  # a re-struck pitch ends the previous note
@@ -452,11 +471,21 @@ def build_parts(slot_t, bar_t=None):
             if ip["drums"]:   # the score, MIDI, engraving and rendering know a drum part by the name "drums"
                 ip = dict(ip, id="drums")
             raw = instruments.part_notes(W, ip, bar_t)
-            bias = 0.0 if ip["drums"] else onset_bias(raw, slot_t)
-            q = to_slots([(a - bias, z - bias, p) for a, z, p in raw], slot_t, drum=ip["drums"])
+            # the stem of a part with one source: its attacks are placed where the stem's energy rises
+            src = ip["sources"][0]["src"] if len(ip["sources"]) == 1 and ip["model"] != "transkun" else None
+            wav = W / f"sep/sw/{src}.wav" if src else None
+            if ip["drums"] or not raw:
+                bias, shift = 0.0, [0.0] * len(raw)
+            elif wav and wav.exists():
+                lag = attack_lag(raw, Stem(wav), 2 * float(np.median(np.diff(bar_t))))
+                bias, shift = -float(np.median(lag)), lag
+            else:
+                bias = onset_bias(raw, slot_t)
+                shift = [-bias] * len(raw)
+            q = to_slots([(a + d, z + d, p) for (a, z, p), d in zip(raw, shift)], slot_t, drum=ip["drums"])
             stats[ip["id"]] = dict(source=f"inventory track {ip['track']}"
                                    + (f", pitches {ip['range'][0]}-{ip['range'][1]}" if ip["range"] else "")
-                                   + (f", onsets shifted {-bias * 1000:+.0f} ms" if bias else ""), run=len(q))
+                                   + (f", onsets shifted {-bias * 1000:+.0f} ms (median)" if bias else ""), run=len(q))
             parts[ip["id"]] = q if ip["drums"] else inst_llm(ip["id"], q, len(slot_t) - 1, stats[ip["id"]])
     for name, q in parts.items():
         stats[name]["notes"] = len(q)

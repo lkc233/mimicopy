@@ -4,6 +4,7 @@ Stem(wav) computes a semitone-resolution constant-Q spectrogram once.
   .supported(start, end, pitch)  the fundamental or its octave is within 20 dB of the strongest
                                  bin in the 250 ms after the onset (the octave covers bass notes
                                  whose fundamental is weak)
+  .rise(start, pitch)            where the energy at the pitch rises most around an onset (offset, dB)
   .score(notes)                  precision (share of supported notes) and recall (share of strong
                                  spectral peaks explained by a sounding note or one of its harmonics)
 The numbers compare transcriptions of the same stem; their absolute level depends on the thresholds.
@@ -33,6 +34,20 @@ class Stem:
             return False
         rows = [pitch - LO] + ([pitch - LO + 12] if pitch - LO + 12 < NP else [])
         return max(np.median(self.dB[r, a:b] - self.top[a:b]) for r in rows) > -20
+
+    def rise(self, start, pitch, span=0.06):
+        """Where the energy at a note's pitch rises most, 100 ms before to 250 ms after the given onset:
+        (seconds after the onset, rise in dB over 2 * span), or None outside the analysed range."""
+        r, k = pitch - LO, max(1, int(round(span / (self.t[1] - self.t[0]))))
+        if not 0 <= r < NP:
+            return None
+        a, b = np.searchsorted(self.t, [start - 0.10, start + 0.25])
+        a, b = max(a, k), min(b, self.dB.shape[1] - k)
+        if b - a < 4:
+            return None
+        d = self.dB[r, a + k:b + k] - self.dB[r, a - k:b - k]
+        i = int(np.argmax(d))
+        return float(self.t[a + i] - start), float(d[i])
 
     def score(self, notes):
         """notes: [(start, end, pitch)] -> (precision, recall)."""
