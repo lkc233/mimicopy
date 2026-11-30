@@ -6,9 +6,9 @@ Reads   chamber/sections/*.ly (one block per staff, see pipeline/llm/chamber_gui
         chamber/header.ly if present (title, \\paper settings)
 Writes  chamber/chamber.ly; chamber/chamber.pdf (the full score, which is also the pianist's part) and one part per
         string instrument (chamber/violin1.pdf ...); chamber/chamber.midi (LilyPond's, steady tempo);
-        chamber/chamber_sync.mid (one track per instrument on the song's own bar times, the strings' dynamics also
-        as CC1); chamber/chamber_sync.mp3 and chamber/compare.mp3 (original left, arrangement right) via
-        pipeline/render.py --dynamics.
+        chamber/chamber_sync.mid (one track per instrument on the song's own bar times, the strings shaped by
+        pipeline/bow.py: continuous dynamics, legato overlaps, onsets a little apart); chamber/chamber_sync.mp3 and chamber/compare.mp3 (original left, arrangement right) via
+        pipeline/render.py --dynamics --room chamber (the players seated in a recital hall; --dry: without the room).
 --gain: level of an instrument in dB against the defaults below (track names: "violin 1", "violin 2", "violin",
         "viola", "cello", "piano"), passed on to render.py
 """
@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "pipeline"))
 import piano_build as pb  # noqa: E402  (reads work/<name> from sys.argv[1], as this script does)
 from chamber_check import INST, MIDI, ORDER, VAR, blocks, glob, staves  # noqa: E402
+from bow import bowed  # noqa: E402
 from piano_check import LILYPOND  # noqa: E402
 
 W = pb.W
@@ -91,19 +92,6 @@ def assemble():
     return first, tags
 
 
-def expression(m):
-    """one CC1 per string note from its velocity, so that the written dynamics and hairpins are heard (render.py
-    moves it to CC11, expression, for a General MIDI SoundFont)"""
-    for inst in m.instruments:
-        if inst.name == "piano":
-            continue
-        cc = {}
-        for n in inst.notes:
-            cc[n.start] = max(cc.get(n.start, 0), int(min(127, max(40, 70 + (n.velocity - 57) * 0.8))))
-        inst.control_changes += [miditoolkit.ControlChange(1, v, t) for t, v in cc.items()]
-        inst.control_changes.sort(key=lambda c: c.time)
-
-
 def main():
     if "--sections" in sys.argv:
         print(json.dumps(pb.sections(8)))
@@ -118,7 +106,7 @@ def main():
         sys.exit(1)
     tracks = tuple((INST[t][0] + ":", TRACK[t][0], TRACK[t][1]) for t in tags) + (("", "piano", 0),)
     m = pb.sync_midi(first, src=next(P.glob("chamber.mid*")), dst=P / "chamber_sync.mid", tracks=tracks)
-    expression(m)
+    bowed(m)
     m.dump(str(P / "chamber_sync.mid"))
     if "--no-audio" not in sys.argv:
         level = dict(LEVEL)
@@ -128,7 +116,8 @@ def main():
             k, v = argv[i + 1].split("=")
             level[k.lower()] = level.get(k.lower(), 0) + float(v)
             del argv[i:i + 2]
-        cmd = [sys.executable, ROOT / "pipeline/render.py", W, P / "chamber_sync.mid", "--dynamics"]
+        cmd = [sys.executable, ROOT / "pipeline/render.py", W, P / "chamber_sync.mid", "--dynamics"] + \
+            ([] if "--dry" in sys.argv else ["--room", "chamber"])
         for k in ("viola", "cello"):
             cmd += ["--lib", f"{k}={SF2}"]
         for k, v in level.items():
