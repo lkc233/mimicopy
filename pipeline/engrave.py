@@ -75,8 +75,9 @@ def ly_pitch(p):
     return NAMES[p % 12] + ("'" * o if o > 0 else "," * -o)
 
 
-def split(pos, n):
-    """Cut n slots starting at bar position pos into printable note values that respect the beat groups."""
+def split(pos, n, sync=False):
+    """Cut n slots starting at bar position pos into printable note values that respect the beat groups.
+    sync (simple metre): a note exactly one beat long that starts on the half beat is one value, not two tied halves."""
     out = []
     while n:
         if pos % 2:
@@ -89,6 +90,8 @@ def split(pos, n):
             room = min(n, S - pos)
             ok = [x for x in (16, 8, 4, 2, 1) if x <= room and pos % x == 0]
             ok += [x for x in (12, 6, 3) if x <= room and pos % (x // 3 * 4) == 0]
+            if sync and pos % 4 == 2 and n == 4 and room >= 4:
+                ok.append(4)
             v = max(ok)
         out.append((pos, v))
         pos, n = pos + v, n - v
@@ -99,7 +102,9 @@ def clean_hand(notes):
     """Display only: a played piano hand as it would be written. Notes starting in the same slot are one chord; a
     chord lasts until the hand's next chord or the bar line, whichever is first (the pedal's ring is not written as
     length, so chords no longer overlap and tie into each other), shortened to the nearest written length (LEN).
-    The MIDI and the rendering keep the played lengths."""
+    A chord released one slot before the next one is written up to it, and a one-slot chord with room is written as
+    two slots: a transcribed release is not that exact, and the slot-long rests it leaves are not what was played.
+    Longer rests stay. The MIDI and the rendering keep the played lengths."""
     chords = {}
     for a, p, d in notes:
         c = chords.setdefault(a, [set(), 0])
@@ -108,7 +113,10 @@ def clean_hand(notes):
     on, out = sorted(chords), []
     for i, a in enumerate(on):
         room = min(on[i + 1] - a if i + 1 < len(on) else S, S - a % S)
-        d = max(v for v in LEN if v <= min(chords[a][1], room))
+        d = min(chords[a][1], room)
+        if room - d == 1 or (d == 1 and room >= 2):
+            d += 1
+        d = max(v for v in LEN if v <= d)
         out += [(a, p, d) for p in sorted(chords[a][0])]
     return out
 
@@ -117,19 +125,42 @@ def split_hand(notes):
     """A piano hand as two voices, as a pianist writes it: a note held by the player (the pedal or the finger) for at
     least a beat group past the hand's next onset - a bass under a broken chord, a melody note over moving inner
     notes - goes to a second voice at its played length (up to the next held note and the bar line); the rest are
-    written as chords by clean_hand. -> (chord voice, held voice)"""
-    notes = [tuple(n) for n in notes]
-    on = sorted({a for a, _, _ in notes})
+    written as chords by clean_hand. Notes struck together whose lengths differ by less than a beat group are one
+    chord of the longest length. A held note that is neither above nor below everything the other voice plays under
+    it would cross that voice: it stays in the chords. -> (chord voice, held voice)"""
+    by_on = {}
+    for a, p, d in notes:
+        by_on.setdefault(a, []).append((p, d))
+    notes = []
+    for a, c in by_on.items():
+        m = max(d for _, d in c)
+        notes += [(a, p, m if m - d < GROUP else d) for p, d in c]
+    on = sorted(by_on)
     nxt = {a: (on[i + 1] if i + 1 < len(on) else a + S) for i, a in enumerate(on)}
     held = [(a, p, d) for a, p, d in notes if d >= nxt[a] - a + GROUP]
-    rest = [n for n in notes if n not in set(held)]
+    hs = set(held)
+    rest = [n for n in notes if n not in hs]
     hon = sorted({a for a, _, _ in held})
     hnxt = {a: (hon[i + 1] if i + 1 < len(hon) else a + S) for i, a in enumerate(hon)}
     out = []
     for a, p, d in held:
         room = min(d, hnxt[a] - a, S - a % S)
-        out.append((a, p, max(v for v in LEN if v <= room)))
+        room = max(v for v in LEN if v <= room)
+        under = [q for b, q, _ in rest if a <= b < a + room]
+        if under and min(under) < p < max(under):
+            rest.append((a, p, d))
+        else:
+            out.append((a, p, room))
     return clean_hand(rest), sorted(set(out))
+
+
+def bar_pitches(notes):
+    """mean pitch of the notes sounding in each bar (None where there are none)"""
+    ps = [[] for _ in range(NB)]
+    for a, p, d in notes:
+        for k in range(a // S, min((a + d - 1) // S, NB - 1) + 1):
+            ps[k].append(p)
+    return [sum(x) / len(x) if x else None for x in ps]
 
 
 def spacers(bar):
@@ -137,7 +168,7 @@ def spacers(bar):
     return re.sub(r"(?<![A-Za-z])r(?=\d)", "s", bar.replace("R1*", "s1*"))
 
 
-def part_music(notes, drum):
+def part_music(notes, drum, sync=False):
     """Notes [(start slot, pitch, length)] -> list of bars, each a LilyPond string."""
     by_bar = [[] for _ in range(NB)]
     for a, p, d in notes:
@@ -156,7 +187,7 @@ def part_music(notes, drum):
         for a, z in zip(cuts, cuts[1:]):
             on = [e for e in ev if e[0] <= a and e[1] >= z]
             ps = sorted({e[2] for e in on}, key=lambda x: (str(type(x)), x))
-            pieces = split(a, z - a)
+            pieces = split(a, z - a, sync and bool(ps))
             for i, (pos, v) in enumerate(pieces):
                 if not ps:
                     toks.append("r" + LEN[v])
@@ -236,12 +267,26 @@ def main():
                      ("bass", split_hand([n for n in notes if n[1] < 60]))]
             two = []
             for _, (hand_chords, held) in hands:
-                t1 = " |\n      ".join(f"{b}  % {k + 1}" for k, b in enumerate(part_music(hand_chords, False)))
-                if held:
-                    t2 = " |\n      ".join(spacers(b) for b in part_music(held, False))
-                    # newlines before the braces: each bar ends with a "% n" comment
-                    t1 = f"<< {{ \\voiceOne {t1}\n      }}\n      \\new Voice {{ \\voiceTwo {t2}\n      }} >>"
-                two.append(t1)
+                b1 = part_music(hand_chords, False, True)
+                if not held:
+                    two.append(" |\n      ".join(f"{b}  % {k + 1}" for k, b in enumerate(b1)))
+                    continue
+                # per bar: the held voice goes above or below the chords by pitch; a bar without held notes is one voice
+                b2 = [spacers(b) for b in part_music(held, False, True)]
+                m1, m2 = bar_pitches(hand_chords), bar_pitches(held)
+                v1, v2 = [], []
+                for k in range(NB):
+                    if m2[k] is None:
+                        v1.append("\\oneVoice " + b1[k])
+                        v2.append(b2[k])
+                    else:
+                        up = m1[k] is not None and m2[k] > m1[k]   # held notes above the chords
+                        v1.append(("\\voiceTwo " if up else "\\voiceOne ") + b1[k])
+                        v2.append(("\\voiceOne " if up else "\\voiceTwo ") + b2[k])
+                t1 = " |\n      ".join(f"{b}  % {k + 1}" for k, b in enumerate(v1))
+                t2 = " |\n      ".join(v2)
+                # newlines before the braces: each bar ends with a "% n" comment
+                two.append(f"<< {{ {t1}\n      }}\n      \\new Voice {{ {t2}\n      }} >>")
             staves.append(f'  \\new PianoStaff \\with {{ instrumentName = "{label}" shortInstrumentName = "{short}" }} <<\n'
                           + "\n".join(f'    \\new Staff {{\n      \\clef {c} {head}\n      {t} |\n    }}'
                                        for (c, _), t in zip(hands, two)) + "\n  >>")
