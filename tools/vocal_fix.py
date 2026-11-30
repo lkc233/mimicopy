@@ -2,6 +2,7 @@
 model can "see" what was sung, and apply its corrections.
 
   .venv-mir/bin/python tools/vocal_fix.py work/<name> --suspects [--top N]     passages to look at, worst first (JSON)
+  .venv-mir/bin/python tools/vocal_fix.py work/<name> --sheet                  the whole line, bar by bar, to read as music
   .venv-mir/bin/python tools/vocal_fix.py work/<name> --plot A B               draw bars A-B -> vocal_fix/A-B.png
   .venv-mir/bin/python tools/vocal_fix.py work/<name> --notes A B              the decided notes of bars A-B (rows)
   .venv-mir/bin/python tools/vocal_fix.py work/<name> --apply                  vocal_fix/*.json -> notes/vocal_llm.json
@@ -10,6 +11,11 @@ Suspects (per 2-bar window, flags counted):
   pitch   the voice holds a steady pitch (RMVPE, spread < 35 cents) for >= 150 ms, >= 80 cents from the written note
   onset   a written note carrying a mora starts more than 1.5 slots from that mora's aligned start (lyrics alignment)
 Scoops, vibrato and short glides stay under these limits; what remains is worth a look, not necessarily wrong.
+
+The sheet (--sheet): one line per bar with its section, chords (one per beat group) and the decided notes as
+slot:pitch/length'mora (slots 0-based within the bar); the bars already rewritten by a fix file are marked "fixed".
+For reading the line as a musician: a phrase that differs from its repeat, a note against the harmony, a rhythm
+that breaks the pattern of the lines around it. What is found there goes back to --plot to be checked on the audio.
 
 The plot: x = time with bar and beat lines and slot ticks; y = pitch (MIDI, note names). Grey: the measured pitch
 curve (RMVPE, 10 ms); orange bars: the written notes with their mora; blue ticks at the bottom: each mora's aligned
@@ -169,7 +175,7 @@ def apply():
     if not keep.exists():
         keep.write_text(json.dumps(d, ensure_ascii=False))
     n = 0
-    for f in sorted(OUT.glob("*.json")):
+    for f in sorted(OUT.glob("*.json"), key=lambda f: f.stat().st_mtime):   # a later fix of the same bars wins
         fx = json.load(open(f))
         a, b = fx["bars"]
         d["notes"] = [r for r in d["notes"] if not a <= r[0] <= b] + [list(r) for r in fx["notes"]]
@@ -180,7 +186,28 @@ def apply():
     print(f"applied {n} fix files -> {LLM} ({len(d['notes'])} notes)")
 
 
-if "--suspects" in sys.argv:
+def sheet():
+    D = json.load(open(W / "score/score.json"))
+    cpb = len(D["chords"]) // NB
+    sec = {x["bar"]: x["label"] for x in D["sections"]}
+    fixed = set()
+    for f in OUT.glob("*.json"):
+        a, b = json.load(open(f))["bars"]
+        fixed.update(range(a, b + 1))
+    rows = {}
+    for r in json.load(open(LLM))["notes"]:
+        rows.setdefault(r[0], []).append(f"{r[1]}:{r[3]}/{r[2]}'{r[4]}")
+    print(f"# {S} slots per bar, {G['cell']} per beat; note = slot:pitch/length'mora")
+    for k in range(NB):
+        if k in sec:
+            print(f"== {sec[k]} ==")
+        ch = " | ".join(c["main"] for c in D["chords"][k * cpb:(k + 1) * cpb])
+        print(f"bar {k + 1}{' fixed' if k + 1 in fixed else ''}  [{ch}]  " + " ".join(rows.get(k + 1, [])))
+
+
+if "--sheet" in sys.argv:
+    sheet()
+elif "--suspects" in sys.argv:
     suspects(int(sys.argv[sys.argv.index("--top") + 1]) if "--top" in sys.argv else 10)
 elif "--plot" in sys.argv:
     i = sys.argv.index("--plot")
