@@ -6,6 +6,9 @@ Usage: .venv-mir/bin/python pipeline/render.py work/<name> [file.mid] [--dynamic
   which has no dynamics, gets a light metric accent instead
   --gain violin=2: change the level of the tracks whose name contains NAME (dB, added to LIB's level)
   --lib violin=soundlib/iowa.violin/violin.sfz: use another library for the tracks whose name contains NAME
+  --together "violin 1,violin 2,viola,cello": these instruments get ONE common gain (the median of what each would
+  get alone) instead of each being levelled by itself, so the balance written into their dynamics is kept: the part
+  that accompanies stays under the part that sings. --gain still moves each of them.
   --room chamber | hall: seat the instruments in a room (pipeline/hall.py: direct sound and early reflections from
   each seat to a stereo pair of microphones, one shared reverberation tail), then a high-pass and a limiter that
   touches only the highest peaks. Seats by track name (SEAT below). Without it the tracks are summed dry.
@@ -100,6 +103,28 @@ def limit(y, ceiling_db=-1.0, drive_db=1.5, look_ms=4, release_ms=150):
     return np.clip(y * gs[:, None], -T, T).astype(np.float32)
 
 
+def patched(sfz):
+    """A Virtual Playing Orchestra patch is used through an adjusted copy next to it (the sample paths in it are
+    relative): no delay of the attack with CC1 and no random delay (parts would not be together, and the random
+    delay makes sfizz miss a note-off now and then), releases cut to 0.5 s (the room gives the ring), and the random
+    detuning of a solo instrument 12 -> 4 cents. Other libraries are returned as they are."""
+    if "Virtual-Playing-Orchestra" not in str(sfz) or sfz.name.startswith("mc-"):
+        return sfz
+    import re
+    s = sfz.read_text(encoding="utf-8", errors="replace")
+    s = re.sub(r"delay_cc1=[\d.]+", "delay_cc1=0", s)
+    s = re.sub(r"delay_random=[\d.]+", "delay_random=0", s)
+    if "pizz" not in sfz.name:
+        s = re.sub(r"ampeg_release=([\d.]+)", lambda m: "ampeg_release=%g" % min(float(m.group(1)), 0.5), s)
+        s = re.sub(r"ampeg_vel2release=-?[\d.]+", "ampeg_vel2release=-0.15", s)
+    if "SOLO" in sfz.name:
+        s = re.sub(r"pitch_random=\d+", "pitch_random=4", s)
+    dst = sfz.with_name("mc-" + sfz.name)
+    if not dst.exists() or dst.read_text(encoding="utf-8", errors="replace") != s:
+        dst.write_text(s, encoding="utf-8")
+    return dst
+
+
 def rms_db(x):
     """Level of the loudest parts: RMS over the 400 ms windows above the median."""
     w = SR * 4 // 10
@@ -112,7 +137,11 @@ def main():
     dyn = "--dynamics" in sys.argv
     argv = [a for a in sys.argv if a != "--dynamics"]
     extra, libs = {}, {}
-    room = None
+    room, together = None, []
+    if "--together" in argv:
+        i = argv.index("--together")
+        together = [x.strip().lower() for x in argv[i + 1].split(",")]
+        del argv[i:i + 2]
     if "--room" in argv:
         i = argv.index("--room")
         room = argv[i + 1]
@@ -140,6 +169,7 @@ def main():
         sfz = next((v for k, v in libs.items() if k in name), sfz)
         if not sfz.exists():
             sys.exit(f"missing sample library: {sfz}")
+        sfz = patched(sfz)
         one = miditoolkit.MidiFile(ticks_per_beat=m.ticks_per_beat)
         one.tempo_changes, one.time_signature_changes = m.tempo_changes, m.time_signature_changes
         t = miditoolkit.Instrument(program=0, is_drum=False, name=name)
@@ -166,18 +196,35 @@ def main():
         one.dump(str(tmp / f"{k}.mid"))
         jobs.append((name, sfz, gain, len(inst.notes), tmp / f"{k}.wav", subprocess.Popen(
             cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)))
-    mix, placed = None, []
+    # the layers of one instrument ("viola", "viola pizz", "viola stac": one patch per way of playing) are summed
+    # before levelling, so that they keep the library's own balance
+    layers = {}
     for name, sfz, gain, n, wav, proc in jobs:
         err = proc.communicate()[1]
         if proc.returncode:
             sys.exit(f"sfizz_render failed for {name}:\n{err[-800:]}")
         y, _ = sf.read(str(wav), dtype="float32", always_2d=True)
+        print(f"  {name:26} {n:5} notes  {sfz.parent.name}/{sfz.name}")
+        base = name[:-5] if name.endswith((" pizz", " stac")) else name
+        g = layers.setdefault(base, [None, sfz, gain if base == name else None, 0])
+        if base == name:
+            g[1], g[2] = sfz, gain
+        if g[0] is None or len(y) > len(g[0]):
+            y, g[0] = g[0], y
+        if y is not None:
+            g[0][:len(y)] += y
+        g[3] += n
+    mix, placed = None, []
+    common = [rms_db(y) for name, (y, *_) in layers.items() if name in together]
+    common = float(np.median([x for x in common if x > -70])) if any(x > -70 for x in common) else None
+    for name, (y, sfz, gain, n) in layers.items():
+        gain = next(v for key, v in LIB if key in name)[1] + sum(v for k, v in extra.items() if k in name) if gain is None else gain
         level = rms_db(y)
         print(f"  {name:26} {n:5} notes  {sfz.parent.name}/{sfz.name}  rendered at {level:.1f} dB" +
               ("   <-- SILENT: notes outside the library's range?" if level < -70 else ""))
         if level < -70:
             continue
-        y *= 10 ** ((-20 + gain - level) / 20)
+        y *= 10 ** ((-20 + gain - (common if name in together and common is not None else level)) / 20)
         if room:
             placed.append((name, y if y.shape[1] == 2 else np.repeat(y, 2, axis=1)))
             continue

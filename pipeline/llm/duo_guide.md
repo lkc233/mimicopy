@@ -39,6 +39,9 @@ the singer's place and the piano takes the band's. Think of a good violin cover 
   (`\<` `\>`) as the singer holds them. Where the violin plays a lead line of the record (nobody sings), slur as
   that instrument phrases it, but not over a rest, not longer than one bow (about 3 seconds), and not over the same
   pitch struck again. `tools/duo_bowing.py` checks this (and `--fix` rewrites the slurs from the lyrics).
+- **The last note of a phrase is held longer than it was sung**: to the next beat at least, a beat longer where the
+  rest allows, leaving the breath before the next phrase; a sung length copied onto the violin stops dead and the
+  phrase sounds cut off.
 - **Where the voice rests**, the violin plays only what the record has as a *lead line* there: a guitar or synth
   solo, a lead melody in the intro or an interlude, a string line the listener follows. Otherwise it rests, and the
   piano plays the intro or the interlude as the band plays it. A piano riff of the record stays on the piano.

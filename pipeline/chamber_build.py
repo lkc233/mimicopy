@@ -11,6 +11,8 @@ Writes  chamber/chamber.ly; chamber/chamber.pdf (the full score, which is also t
         pipeline/render.py --dynamics --room chamber (the players seated in a recital hall; --dry: without the room).
 --gain: level of an instrument in dB against the defaults below (track names: "violin 1", "violin 2", "violin",
         "viola", "cello", "piano"), passed on to render.py
+--strings gm: the strings from the General MIDI SoundFont (MuseScore_General.sf2: one bowed sound per instrument, no
+        plucked or short notes of their own) instead of the Virtual Playing Orchestra solo strings
 """
 import json
 import re
@@ -24,8 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "pipeline"))
 import piano_build as pb  # noqa: E402  (reads work/<name> from sys.argv[1], as this script does)
-from chamber_check import INST, MIDI, ORDER, VAR, blocks, glob, staves  # noqa: E402
-from bow import bowed  # noqa: E402
+from chamber_check import INST, MIDI, ORDER, VAR, blocks, check, glob, staves  # noqa: E402
+from piano_check import load_midi  # noqa: E402
+from bow import balance, bowed  # noqa: E402
 from piano_check import LILYPOND  # noqa: E402
 
 W = pb.W
@@ -37,7 +40,13 @@ TRACK = {"VN": ("violin", 40, "violin"), "VN1": ("violin 1", 40, "violin1"), "VN
 # solo strings from one General MIDI SoundFont (render.py's violin), so that the four sound like one group;
 # levels in dB against render.py's own: the lower strings and the piano a little under the first violin
 SF2 = ROOT / "soundlib/musescore-general/MuseScore_General.sf2"
-LEVEL = {"violin 2": -3, "viola": 3, "cello": 4, "piano": -1}
+LEVEL = {"viola": 6, "cello": 6, "piano": -3}   # render.py has viola and cello at -6: the four strings equal, the piano under them
+# the default strings: the solo strings of Virtual Playing Orchestra 3 (real recordings, one patch per way of playing:
+# sustained with soft and loud samples blended by CC1, staccato, pizzicato); render.py adjusts the patches
+VPO = ROOT / "soundlib" / "Virtual-Playing-Orchestra3" / "Strings"
+VPO_NAME = {"violin 1": "1st-violin", "violin": "1st-violin", "violin 2": "2nd-violin", "viola": "viola", "cello": "cello"}
+PIZZ = 45   # General MIDI pizzicato strings: the program the notes between "pizz." and "arco" get in LilyPond's MIDI
+MARK = re.compile(r"""((?:<[^<>]*>|\b[a-g](?:is|es|s)*[',]*)[0-9.]*(?:\\[a-zA-Z]+|[-_^][.>\-]|~|\(|\))*)\^"(pizz\.|arco)\"""")
 NAMES = {2: "piano trio", 3: "piano quartet", 4: "piano quintet"}
 
 
@@ -68,7 +77,10 @@ def assemble():
     head = (P / "header.ly").read_text(encoding="utf-8") if (P / "header.ly").exists() else \
         pb.header("for " + NAMES.get(len(strs), "strings and piano"))
     g = glob(D, first)
-    var = "\n".join(f"{VAR[t]} = {{\n" + "\n".join(f"  % {s[2]}\n  {s[3][t]}" for s in secs) + "\n}" for t in tags)
+    # "pizz." and "arco" also switch the staff's MIDI instrument, so that the plucked notes can be told apart
+    midi = lambda t, x: MARK.sub(lambda g: f'\\set Staff.midiInstrument = "{"pizzicato strings" if g.group(2) == "pizz." else INST[t][4]}" '
+                                           f'{g.group(1)}^"{g.group(2)}"', x) if INST[t][5] else x
+    var = "\n".join(f"{VAR[t]} = {{\n" + "\n".join(f"  % {s[2]}\n  {midi(t, s[3][t])}" for s in secs) + "\n}" for t in tags)
     part = lambda t: f"""\\book {{
   \\bookOutputName "{TRACK[t][2]}"
   \\score {{
@@ -105,8 +117,38 @@ def main():
     if r.returncode:
         sys.exit(1)
     tracks = tuple((INST[t][0] + ":", TRACK[t][0], TRACK[t][1]) for t in tags) + (("", "piano", 0),)
-    m = pb.sync_midi(first, src=next(P.glob("chamber.mid*")), dst=P / "chamber_sync.mid", tracks=tracks)
-    bowed(m)
+    src = next(P.glob("chamber.mid*"))
+    m = pb.sync_midi(first, src=src, dst=P / "chamber_sync.mid", tracks=tracks)
+    gm = "--strings" in sys.argv and sys.argv[sys.argv.index("--strings") + 1] == "gm"
+    # plucked notes (LilyPond gave them the pizzicato program) go to a track of their own, "<name> pizz"
+    raw = miditoolkit.MidiFile(str(src))
+    shift = raw.ticks_per_beat * 4 * D["grid"]["bpb"] // D["grid"]["unit"] if D["grid"]["bars"][first - 1] > 0 else 0
+    for i in raw.instruments:
+        if i.program != PIZZ:
+            continue
+        nm = next(t[1] for t in tracks if (i.name or "").startswith(t[0]))
+        inst = next(x for x in m.instruments if x.name == nm)
+        keys = {(n.start + shift, n.pitch) for n in i.notes}
+        pz = miditoolkit.Instrument(program=PIZZ, name=f"{nm} pizz")
+        pz.notes = [n for n in inst.notes if (n.start, n.pitch) in keys]
+        for n in pz.notes:
+            n.velocity = 86 if not gm else n.velocity
+        inst.notes = [n for n in inst.notes if (n.start, n.pitch) not in keys]
+        m.instruments.append(pz)
+        print(f"  {nm}: {len(pz.notes)} plucked notes")
+    bowed(m, perf=not gm)
+    # the part that carries the tune in a bar (as tools/chamber_check.py finds it) is brought out, the others held back
+    G = D["grid"]
+    parts = load_midi(src, first, G, [(INST[t][0], t) for t in tags])
+    last = max(int(e) for ns in parts.values() for _, e, *_ in ns) // (G["bpb"] * G["div"]) + 1
+    carrier = check(D, parts, (first, min(last, len(G["bars"]) - 1)))[2]
+    name = {t: TRACK[t][0] for t in tags}
+    bar_t = raw.ticks_per_beat * 4 * G["bpb"] // G["unit"]
+
+    def role(track, k):
+        who = {name[t] for t in carrier.get(first + k - shift // bar_t, [])}
+        return None if not who else "tune" if track in who else "under"
+    balance(m, role, bar_t, perf=not gm)
     m.dump(str(P / "chamber_sync.mid"))
     if "--no-audio" not in sys.argv:
         level = dict(LEVEL)
@@ -116,10 +158,16 @@ def main():
             k, v = argv[i + 1].split("=")
             level[k.lower()] = level.get(k.lower(), 0) + float(v)
             del argv[i:i + 2]
-        cmd = [sys.executable, ROOT / "pipeline/render.py", W, P / "chamber_sync.mid", "--dynamics"] + \
+        cmd = [sys.executable, ROOT / "pipeline/render.py", W, P / "chamber_sync.mid", "--dynamics",
+               "--together", ",".join(sorted({TRACK[t][0] for t in tags if INST[t][5]}))] + \
             ([] if "--dry" in sys.argv else ["--room", "chamber"])
-        for k in ("viola", "cello"):
-            cmd += ["--lib", f"{k}={SF2}"]
+        names = sorted({TRACK[t][0] for t in tags if INST[t][5]}, key=len, reverse=True)   # "violin 1" before "violin"
+        for k in names:
+            if gm:
+                cmd += ["--lib", f"{k}={SF2}"]
+            else:
+                v = VPO / f"{VPO_NAME[k]}-SOLO-PERF"
+                cmd += ["--lib", f"{k} pizz={v}-pizzicato.sfz", "--lib", f"{k} stac={v}-staccato.sfz", "--lib", f"{k}={v}.sfz"]
         for k, v in level.items():
             cmd += ["--gain", f"{k}={v}"]
         subprocess.run(cmd, check=True)

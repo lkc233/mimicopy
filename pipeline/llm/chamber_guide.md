@@ -62,6 +62,11 @@ has there; an instrument with nothing to take rests.
 - **The singer's octave is fixed within a passage.** No octave jump for single high or low notes.
 - **Everything the duo guide says about the violin as singer holds for whoever sings**: the tune's skeleton, one
   syllable per bow (a slur only over one syllable's notes), breaths where the singer breathes, long notes shaped.
+- **The last note of a phrase is held longer than it was sung.** A singer's last syllable dies away in the breath
+  and in the room; a bowed note written with the sung length stops dead and the phrase sounds cut off. Hold the
+  phrase's last note to the next beat at least, and a beat longer where the rest that follows allows, leaving the
+  breath (a quaver's rest or more) before the next phrase. A last note of a quaver or less becomes a crotchet. Let
+  it fall away (`\>`) rather than stop.
 - **A harmony vocal** of the record goes to another string instrument a third or sixth away, in the singer's
   rhythm, bowed like the singer.
 - **Room for the singer.** When a lower instrument sings, the instruments above it play softly and thinly (a held

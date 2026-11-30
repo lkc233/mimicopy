@@ -119,11 +119,13 @@ def load_midi(mid, first_bar, G, staves=(("rh", "RH"), ("lh", "LH"))):
     m = miditoolkit.MidiFile(str(mid))
     S = G["bpb"] * G["div"]
     slot_ticks = m.ticks_per_beat * 4 / G["unit"] / G["div"]
-    by = {(i.name or "").rstrip(":"): i for i in m.instruments}
+    by = {}   # a staff that changes its MIDI instrument on the way comes as several instruments of one name
+    for i in m.instruments:
+        by.setdefault((i.name or "").rstrip(":"), []).extend(i.notes)
     hands = {}
     for staff, hand in staves:
         hands[hand] = [((first_bar - 1) * S + n.start / slot_ticks, (first_bar - 1) * S + n.end / slot_ticks, n.pitch, n.velocity)
-                       for n in (by[staff].notes if staff in by else [])]
+                       for n in sorted(by.get(staff, []), key=lambda n: (n.start, n.pitch))]
     return hands
 
 
