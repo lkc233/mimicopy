@@ -375,7 +375,7 @@ workflow 的阶段：Prepare（旧的 `inventory.json` 存为 `inventory/prev.js
 
 | 命令 | 产出 | 说明 |
 |---|---|---|
-| `pipeline/engrave.py` | `score/score.ly` → `score.pdf` | LilyPond 排版。标题和歌手取自 `meta.json`（`run.py --title --artist` 时写入）。主唱和伴唱谱表下面各配两行歌词：上一行是原文，汉字放在它读音的第一个音下，后面拉延长线；下一行是小字振假名。原文和读音的对应由 `score.py` 根据歌词对齐结果算出，写入 `score.json` 的 `lyrics_text`。字体是 `fonts/NotoSansJP-Regular.otf`（Noto Sans JP，SIL OFL 1.1，从 github.com/notofonts/noto-cjk 下载，不放进 git；缺字体时退回罗马音）。伴唱单独一行谱表。钢琴（以及音域跨两个谱号的声部）排成大谱表，每只手按演奏的写法记：同时按下的音是一个和弦，长短相差不到一拍的统一成最长的；和弦写到这只手的下一个和弦或小节线为止；比下一个和弦早一格放开的写满，只有一格长而后面有空的写成两格，更长的休止保留；比下一个起音多按住一拍以上的音（分解和弦下的低音、动的内声部上的旋律音）放进第二声部，按音高决定它在上还是在下，会和另一个声部交叉的留在和弦里；没有按住音的小节只写一个声部；落在半拍上、刚好一拍长的音写成一个音符而不是两个连起来的半拍。这些只影响谱面，MIDI 和渲染用演奏的时值 |
+| `pipeline/engrave.py` | `score/score.ly` → `score.pdf` | LilyPond 排版。标题和歌手取自 `meta.json`（`run.py --title --artist` 时写入）。主唱和伴唱谱表下面各配两行歌词：上一行是原文，汉字放在它读音的第一个音下，后面拉延长线；下一行是小字振假名。原文和读音的对应由 `score.py` 根据歌词对齐结果算出，写入 `score.json` 的 `lyrics_text`。字体是 `fonts/NotoSansJP-Regular.otf`（Noto Sans JP，SIL OFL 1.1，从 github.com/notofonts/noto-cjk 下载，不放进 git；缺字体时退回罗马音）。伴唱单独一行谱表。钢琴（以及音域跨两个谱号的声部）排成大谱表，每只手按演奏的写法记：同时按下的音是一个和弦，长短相差不到一拍的统一成最长的；和弦写到这只手的下一个和弦或小节线为止；比下一个和弦早一格放开的写满，只有一格长而后面有空的写成两格，更长的休止保留；比下一个起音多按住一拍以上的音（分解和弦下的低音、动的内声部上的旋律音）放进第二声部，按音高决定它在上还是在下，会和另一个声部交叉的留在和弦里；没有按住音的小节只写一个声部；落在半拍上、刚好一拍长的音写成一个音符而不是两个连起来的半拍。这些只影响谱面，MIDI 和渲染用演奏的时值。`--marks 文件.json` 另出一份复查用的 `score/score_marked.pdf`（不动 `score.pdf`）：清单里每条 `{part, bar, slot, pitch, label, color}` 在该声部那一小节上方加一个带框的编号，并把指定的音涂成红色或蓝色，用来把要人耳确认的地方标在谱上 |
 | `pipeline/render.py` | `score/score.mp3`，以及 `compare.mp3`（左声道原曲，右声道渲染） | 采样音源渲染，各声部同时渲染 |
 | `tools/vocal_listen.py` | `vocal_ab/<名字>_vs_vocal.mp3`（左声道人声轨，右声道谱） | 每次修改后用来对比试听；加 `--backing` 改为对比伴唱 |
 

@@ -1,10 +1,15 @@
 """Engrave the transcription as staff notation with LilyPond.
 
-Usage: python3 pipeline/engrave.py work/<name>
+Usage: python3 pipeline/engrave.py work/<name> [--marks FILE]
 Reads score/score.json (from pipeline/score.py); writes score/score.ly and score/score.pdf:
 one staff per part, chord names on top, section names as rehearsal marks, the lyrics under the vocal
 staff as written (kanji and kana, furigana in small type below; backing vocals too), set in the Japanese font in fonts/ (Noto Sans JP, SIL OFL 1.1; download:
 https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/JP/NotoSansJP-Regular.otf); romaji only if it is missing.
+
+--marks FILE: a review copy, written to score/score_marked.ly/.pdf (score.pdf is left alone). FILE is a JSON list of
+{"part": "vocal", "bar": 39, "slot": 8, "pitch": "G#4", "label": "1", "color": "red"}: the label is boxed above the
+part's staff at that bar; with "pitch" the notes of that pitch sounding at "slot" (or anywhere in the bar without
+"slot") are coloured, and with neither every note of the bar is. "color" is red (default) or blue.
 
 A slot is a sixteenth note in both metres. Each part is cut into slices at every note start
 and end inside a bar; a slice is a rest, a note or a chord, tied onward when its pitches carry on.
@@ -23,6 +28,40 @@ ROOT = Path(__file__).resolve().parent.parent
 FONTS = ROOT / "fonts"
 JP_FONT = "Noto Sans JP" if (FONTS / "NotoSansJP-Regular.otf").exists() else None
 W = Path(sys.argv[1]).resolve()
+MARKS = json.load(open(sys.argv[sys.argv.index("--marks") + 1])) if "--marks" in sys.argv else []
+MARK_PART = [None]                      # the part part_music is writing, for the coloured notes of MARKS
+_PC = {n: i for i, n in enumerate("C C# D D# E F F# G G# A A# B".split())}
+
+
+def mark_color(k, e):
+    """colour of the note event e = (start, end, pitch, tied) of bar index k under MARKS, or None"""
+    for m in MARKS:
+        if m["part"] != MARK_PART[0] or m["bar"] != k + 1 or ("pitch" not in m and "slot" in m):
+            continue
+        if "pitch" in m and _PC[m["pitch"][:-1]] + 12 * (int(m["pitch"][-1]) + 1) != e[2]:
+            continue
+        if "slot" in m and not e[0] <= m["slot"] < e[1]:
+            continue
+        return m.get("color", "red")
+    return None
+
+
+def mark_staff(name):
+    """a line of boxed labels above the staff of a part with MARKS (a Dynamics context), or nothing"""
+    by = {}
+    for m in MARKS:
+        if m["part"] == name and m.get("label"):
+            t = (m.get("color", "red"), m["label"])
+            if t not in by.setdefault(m["bar"], []):
+                by[m["bar"]].append(t)
+    if not by:
+        return []
+    bars = []
+    for k in range(NB):
+        txt = " ".join(f'\\with-color #{c} \\box \\bold "{t}"' for c, t in by.get(k + 1, []))
+        bars.append(f"s1*{G['bpb']}/{G['unit']}" + (f"^\\markup {{ {txt} }}" if txt else ""))
+    return ["  \\new Dynamics \\with { \\override VerticalAxisGroup.staff-affinity = #DOWN } { " + " ".join(bars) + " }"]
+
 D = json.load(open(W / "score/score.json"))
 G = D["grid"]
 S = G["bpb"] * G["div"]                 # slots per bar
@@ -178,7 +217,7 @@ def part_music(notes, drum, sync=False):
             by_bar[k].append((pos, pos + n, DRUM.get(p, "tomml") if drum else p, d > n))
             a, d = a + n, d - n
     bars = []
-    for ev in by_bar:
+    for k, ev in enumerate(by_bar):
         if not ev:
             bars.append(f"R1*{G['bpb']}/{G['unit']}")
             continue
@@ -199,7 +238,9 @@ def part_music(notes, drum, sync=False):
                     if i:                                   # a drum hit has no length: rest after the stroke
                         toks.append("r" + LEN[v])
                         continue
-                names = [(p if drum else ly_pitch(p)) + ("~" if t and len(ps) > 1 else "") for p, t in zip(ps, tied)]
+                col = {e[2]: mark_color(k, e) for e in on} if MARKS and not drum else {}
+                names = [(f"\\tweak color #{col[p]} " if col.get(p) else "") + (p if drum else ly_pitch(p))
+                         + ("~" if t and len(ps) > 1 else "") for p, t in zip(ps, tied)]
                 body = names[0].rstrip("~") if len(ps) == 1 else "<" + " ".join(names) + ">"
                 toks.append(body + LEN[v] + ("~" if len(ps) == 1 and tied[0] else ""))
         bars.append(" ".join(toks))
@@ -253,6 +294,8 @@ def main():
         if not notes:
             continue
         drum = name == "drums"
+        MARK_PART[0] = name
+        staves += mark_staff(name)
         bars = part_music(notes, drum)
         label = name.replace("_", " ")
         short = "".join(w[0] for w in label.split()).upper()
@@ -331,15 +374,17 @@ def main():
   }}
 }}
 '''
-    (W / "score/score.ly").write_text(ly)
-    r = subprocess.run([str(LILYPOND), "-dno-point-and-click", "-o", str(W / "score/score"), str(W / "score/score.ly")],
+    out = W / ("score/score_marked" if MARKS else "score/score")
+    out.with_suffix(".ly").write_text(ly)
+    r = subprocess.run([str(LILYPOND), "-dno-point-and-click", "-o", str(out), str(out.with_suffix(".ly"))],
                        capture_output=True, text=True)
-    (W / "score/engrave.log").write_text(r.stderr)
+    log = W / ("score/engrave_marked.log" if MARKS else "score/engrave.log")
+    log.write_text(r.stderr)
     bad = [l for l in r.stderr.splitlines() if "error" in l.lower() or "warning" in l.lower()]
-    print(f"lilypond exit {r.returncode}, {len(bad)} warnings/errors (score/engrave.log)")
+    print(f"lilypond exit {r.returncode}, {len(bad)} warnings/errors (score/{log.name})")
     for l in bad[:15]:
         print("  ", l[:200])
-    print("wrote", W / "score/score.pdf")
+    print("wrote", out.with_suffix(".pdf"))
 
 
 if __name__ == "__main__":
