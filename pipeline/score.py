@@ -144,6 +144,20 @@ def to_slots(notes, slot_t, drum=False):
     return cut_overlaps(sorted((a, p, d) for (a, p), d in best.items()))
 
 
+def onset_bias(notes, slot_t):
+    """A note-model run's systematic onset offset in seconds (0 when small): the median distance of the onsets from
+    the nearest even slot line. A model that reports a slow attack early or late by a constant amount would otherwise
+    put a share of the notes one slot off the beat; the caller subtracts the offset before to_slots."""
+    grid = slot_t[::2]
+    if len(notes) < 50 or len(grid) < 3:
+        return 0.0
+    on = np.array([n[0] for n in notes])
+    k = np.clip(np.searchsorted(grid, on), 1, len(grid) - 1)
+    d = np.where(on - grid[k - 1] < grid[k] - on, on - grid[k - 1], on - grid[k])
+    med = float(np.median(d))
+    return med if abs(med) > 0.25 * float(np.median(np.diff(slot_t))) else 0.0
+
+
 def cut_overlaps(q):
     last = {}
     for i, (a, p, d) in enumerate(q):  # a re-struck pitch ends the previous note
@@ -437,9 +451,12 @@ def build_parts(slot_t, bar_t=None):
         for ip in ips:
             if ip["drums"]:   # the score, MIDI, engraving and rendering know a drum part by the name "drums"
                 ip = dict(ip, id="drums")
-            q = to_slots(instruments.part_notes(W, ip, bar_t), slot_t, drum=ip["drums"])
+            raw = instruments.part_notes(W, ip, bar_t)
+            bias = 0.0 if ip["drums"] else onset_bias(raw, slot_t)
+            q = to_slots([(a - bias, z - bias, p) for a, z, p in raw], slot_t, drum=ip["drums"])
             stats[ip["id"]] = dict(source=f"inventory track {ip['track']}"
-                                   + (f", pitches {ip['range'][0]}-{ip['range'][1]}" if ip["range"] else ""), run=len(q))
+                                   + (f", pitches {ip['range'][0]}-{ip['range'][1]}" if ip["range"] else "")
+                                   + (f", onsets shifted {-bias * 1000:+.0f} ms" if bias else ""), run=len(q))
             parts[ip["id"]] = q if ip["drums"] else inst_llm(ip["id"], q, len(slot_t) - 1, stats[ip["id"]])
     for name, q in parts.items():
         stats[name]["notes"] = len(q)
