@@ -3,7 +3,9 @@ each note checked against the part's stem, plus the stem's energy that no writte
 for mistakes (a wrong note against the harmony, a repeat that differs, a line shifted off the beat) and checking each
 suspicion against the audio before changing anything.
 
-  .venv-mir/bin/python tools/part_review.py work/<name> <part> [--stem FILE] [A B]
+  .venv-mir/bin/python tools/part_review.py work/<name> <part> [--stem FILE] [A B]         the sheet
+  .venv-mir/bin/python tools/part_review.py work/<name> <part> --probe BAR PITCH [PITCH...]  look closer at one bar
+  .venv-mir/bin/python tools/part_review.py work/<name> <part> --apply                       part_fix/<part>/*.json -> notes/<part>_fix.json
 
 <part> is a part of score/score.json; the stem is the part's single inventory source (sep/sw/<src>.wav) unless --stem
 is given; A B limit the bars.
@@ -19,6 +21,17 @@ Per bar:
                       harmonics (octave, twelfth, double octave, ...) explains, 0.24 s or more in the bar. A missed
                       note, another instrument in the same stem, or a neighbour of a strong low note (semitone bins
                       smear below about C3).
+--probe BAR C#3 E4 ...: for each pitch, the stem's energy in every slot of the bar and of the bar before and after, in
+dB under the strongest bin of that moment (0 = the strongest; -20 and lower = not audible as a note), and where its
+energy rises most ("rise" = slot, with the size of the rise in dB). Give the written pitch and the candidates
+(a semitone either side, the octave) to see which one the stem holds and from when.
+
+A fix file part_fix/<part>/AAA-BBB.json, written by a reviewer for bars A-B:
+  {"bars": [A, B], "edits": [["del", bar, slot, "C3"], ["add", bar, slot, length, "B2"], ...],
+   "why": ["one line per change: what was wrong and the evidence"], "open": ["suspicions the audio did not settle"]}
+A wrong pitch or a wrong position is a "del" and an "add". --apply collects every fix file into notes/<part>_fix.json,
+which pipeline/score.py applies to the part each time it builds the score.
+
 The sheet lists; it does not judge. A '?' on a quiet inner voice is common and is not a reason to delete the note.
 """
 import json
@@ -39,6 +52,20 @@ if "--stem" in argv:
     stem_file = Path(argv[i + 1])
     del argv[i:i + 2]
 W, part = Path(argv[0]), argv[1]
+if "--apply" in argv:
+    files = sorted((W / "part_fix" / part).glob("*.json"))
+    edits = [e for f in files for e in json.load(open(f)).get("edits", [])]
+    for e in edits:
+        if e[0] not in ("del", "add") or len(e) != (4 if e[0] == "del" else 5):
+            sys.exit(f"bad edit {e}")
+    (W / "notes" / f"{part}_fix.json").write_text(json.dumps(dict(edits=edits, files=[f.name for f in files]), ensure_ascii=False))
+    print(f"{len(edits)} edits from {len(files)} fix files -> notes/{part}_fix.json; now run pipeline/score.py")
+    sys.exit()
+probe = None
+if "--probe" in argv:
+    i = argv.index("--probe")
+    probe = (int(argv[i + 1]), argv[i + 2:])
+    del argv[i:]
 D = json.load(open(W / "score/score.json"))
 G = json.load(open(W / "score/grid.json"))
 S, bars = G["bpb"] * G["div"], np.array(G["bars"])
@@ -70,6 +97,27 @@ def level(s, n, p):
     rows = [r for r in (p - LO, p - LO + 12) if 0 <= r < NP]
     return max(float(np.median(dB[r, a:max(b, a + 2)] - top[a:max(b, a + 2)])) for r in rows) if rows else 0.0
 
+
+if probe:
+    k, names = probe[0] - 1, probe[1]
+    PC = {n: i for i, n in enumerate(NAMES)}
+    cols = [(b, x) for b in range(max(k - 1, 0), min(k + 2, NB)) for x in range(S)]
+    print("slot      " + "".join((f"|b{b + 1}".ljust(4) if x == 0 else f"{x:4d}") for b, x in cols))
+    for name in names:
+        p = PC[name[:-1]] + 12 * (int(name[-1]) + 1)
+        if not LO <= p < LO + NP:
+            continue
+        row, best = [], (0.0, None)
+        for b, x in cols:
+            a, z = np.searchsorted(t, [st[b * S + x], st[b * S + x + 1]])
+            z = max(z, a + 1)
+            row.append(float(np.median(dB[p - LO, a:z] - top[a:z])))
+        for i in range(1, len(row)):
+            if row[i] - row[i - 1] > best[0] and row[i] > -20:
+                best = (row[i] - row[i - 1], cols[i])
+        print(f"{name:9} " + "".join(f"{max(int(round(v)), -99):4d}" for v in row)
+              + (f"   rise: bar {best[1][0] + 1} slot {best[1][1]} (+{best[0]:.0f} dB)" if best[1] else ""))
+    sys.exit()
 
 roll = np.zeros_like(dB, bool)
 for s, p, n in N:

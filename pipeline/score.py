@@ -371,6 +371,29 @@ def inst_llm(name, q, nslots, st):
     return cut_overlaps(sorted(set(kept + new)))
 
 
+def part_fix(name, q, S, st):
+    """Corrections from a review of the finished part (pipeline/llm/part_review.js, tools/part_review.py --apply):
+    notes/<name>_fix.json, edits ["del", bar, slot, "C#4"] and ["add", bar, slot, length, "C#4"] (bars 1-based, slots
+    0-based within the bar). A "del" that matches no note (the part was rebuilt since the review) is counted, not
+    applied."""
+    f = W / "notes" / f"{name}_fix.json"
+    if not f.exists():
+        return q
+    notes, gone, added, missed = {(a, p): d for a, p, d in q}, 0, 0, 0
+    for e in json.load(open(f))["edits"]:
+        k = ((e[1] - 1) * S + e[2], PC[e[-1][:-1]] + 12 * (int(e[-1][-1]) + 1))
+        if e[0] == "del":
+            if notes.pop(k, None) is None:
+                missed += 1
+            else:
+                gone += 1
+        else:
+            notes[k] = max(1, int(e[3]))
+            added += 1
+    st["review"] = f"{gone} notes removed, {added} added" + (f", {missed} edits no longer match" if missed else "")
+    return cut_overlaps(sorted((a, p, d) for (a, p), d in notes.items()))
+
+
 BACKING_LYRICS = []   # [(slot, kana)] of the backing vocal notes, filled by build_parts
 
 
@@ -487,6 +510,9 @@ def build_parts(slot_t, bar_t=None):
                                    + (f", pitches {ip['range'][0]}-{ip['range'][1]}" if ip["range"] else "")
                                    + (f", onsets shifted {-bias * 1000:+.0f} ms (median)" if bias else ""), run=len(q))
             parts[ip["id"]] = q if ip["drums"] else inst_llm(ip["id"], q, len(slot_t) - 1, stats[ip["id"]])
+    if bar_t is not None:
+        for name in [k for k in parts if k not in ("vocal", "backing vocal", "drums")]:
+            parts[name] = part_fix(name, parts[name], (len(slot_t) - 1) // (len(bar_t) - 1), stats[name])
     for name, q in parts.items():
         stats[name]["notes"] = len(q)
     return parts, stats, lyrics

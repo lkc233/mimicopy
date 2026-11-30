@@ -385,7 +385,8 @@ workflow 的阶段：Prepare（旧的 `inventory.json` 存为 `inventory/prev.js
 
 - **`tools/vocal_residual.py work/<name> [backing]`**：把谱和音高曲线逐帧对照，列出"声音停稳在某个音高上，但谱里写的不是这个音或者没写"的地方。它只列位置，供复查参考，不做判断。剩下的大多是 100 ms 左右的滑音，测量本身分不出是滑音还是转音，要靠人耳。
 - **`tools/vocal_fix.py work/<name>`** 和 **`pipeline/llm/vocal_fix.js`**：主唱判定之后的定点修正。`--suspects` 列出可疑的段落（声音稳定停在某个音高上却和谱差 80 音分以上或谱上是休止；音符起点离歌词对齐的起点超过 1.5 格），`--plot A B` 把一段画成图（音高曲线、谱上的音、每个音拍的起点、响度），大模型看图改这几小节，`--apply` 写回 `vocal_llm.json`（原文件留作 `vocal_llm.before_fix.json`）。
-- **`tools/part_review.py work/<name> <声部>`**：乐器声部的复查表。每小节列和弦、主唱、这个声部的音，每个音标出分轨里整个时值内有没有能量（`?` 弱，`??` 没有），再列出谱上没有音能解释的能量。用法是先读表找乐理上不合理的地方（和和弦或别的声部冲突、重复段不一致、一串音整体偏在后半拍、超出音域），再逐条用音频证据核对，证据支持才改。只凭乐理改会把真的音改掉。
+- **`tools/part_review.py work/<name> <声部>`**：乐器声部的复查表。每小节列和弦、主唱、这个声部的音，每个音标出分轨里整个时值内有没有能量（`?` 弱，`??` 没有），再列出谱上没有音能解释的能量。用法是先读表找乐理上不合理的地方（和和弦或别的声部冲突、重复段不一致、一串音整体偏在后半拍、超出音域），再逐条用音频证据核对，证据支持才改。只凭乐理改会把真的音改掉。`--probe 小节 音高...` 细看一小节：列出这几个音高在前后三小节每一格的能量，以及能量升起的位置，用来分辨"到底是哪个音、从哪一格开始"。
+- **`pipeline/llm/part_review.js`**：把上面的复查做成流程。参数 `{root, name, part, bars: [[a, b], ...]}`，每段约 24 小节、在段落开头处切开，每段一个 agent。agent 按 `pipeline/llm/part_review_guide.md` 办：先按乐理列可疑处，再用 `--probe` 逐条量，够得上证据门槛的才改（删音、改音高、挪位置、补音各有门槛），量不出结论的不改，记进 `open` 留给人耳。改动写在 `work/<name>/part_fix/<声部>/AAA-BBB.json`，每条附上决定它的数字。之后 `tools/part_review.py work/<name> <声部> --apply` 汇总成 `notes/<声部>_fix.json`，`score.py` 每次生成总谱时套用（声部重建后对不上的修改会被跳过并计数）。一段约花 7 万 token。
 - **复查机器直出的长音声部时先查时间，再查音。** 实测弦乐的 MuScriptor 结果在整个时值内几乎都有能量（1500 多个音里只有 3 个没有），可见的错主要是起音位置偏早；按第 5 步的起音校正之后，落在十六分后半拍上的音从四分之一降到 4%，准确率和召回率同时略升。
 - **Basic Pitch**（`.venv-bp`）：复音转写，用来检查伴唱是否同时有第二个声部。
 
@@ -420,6 +421,7 @@ notes/vocal_llm.json            主唱：大模型判定结果  ← 进谱
 notes/backing_llm.json          伴唱：大模型判定结果  ← 进谱
 notes/*_muscriptor.mid  piano_transkun.mid   乐器转录（机器）；probe_piano_muscriptor.mid 只给配器清单用，不进谱
 notes/<声部>_llm/*.json          乐器：大模型判定结果，每段一个文件  ← 进谱
+part_fix/<声部>/              乐器声部复查的修改和待人耳确认的疑点（part_review.js）
 inst_ab/                        乐器的对比试听文件（左声道分轨，右声道谱）
 score/                          grid.json score.json score.mid score.txt score.pdf score.mp3 compare.mp3
 vocal_ab/                       各版本的对比试听文件
