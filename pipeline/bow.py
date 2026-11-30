@@ -8,7 +8,8 @@ bowed(m) changes every track of a miditoolkit file whose name is a bowed instrum
             them a little stronger, notes below it a little weaker
   legato    a note followed at once by a note of another pitch overlaps it by 45 ms, so no gap is heard at the
             change of note
-  ensemble  each part's onsets a few milliseconds off (a random part and a slowly drifting part, fixed seed)
+  ensemble  each part's onsets a few milliseconds off (a random part and a slowly drifting part, fixed seed); a note
+            never runs into the next note of its own pitch
 Velocities are left as written (in a General MIDI SoundFont they colour the tone).
 
 bowed(m, perf=True) is for a sample library whose sustained patch takes its loudness (and the blend of soft and loud
@@ -174,4 +175,13 @@ def bowed(m, perf=False):
             new = max(0, tick(s + d))
             for n in by[t]:
                 n.start = min(new, n.end - 1)
+        # a note that now runs into the next note of its own pitch ends where that one begins: in MIDI the first
+        # note's note-off would otherwise end the second (a short second note is then not heard at all)
+        for track in (inst, extra) if stac else (inst,):
+            last = {}
+            for n in sorted(track.notes, key=lambda n: (n.start, n.pitch)):
+                p = last.get(n.pitch)
+                if p is not None and p.end > n.start:
+                    p.end = max(p.start + 1, n.start)
+                last[n.pitch] = n
     return m
