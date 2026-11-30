@@ -14,7 +14,8 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="docs/TRANSCRIPTION.md">扒谱流程</a> ·
   <a href="docs/PIANO.md">钢琴改编</a> ·
-  <a href="docs/DUO.md">小提琴 + 钢琴</a>
+  <a href="docs/DUO.md">小提琴 + 钢琴</a> ·
+  <a href="docs/CHAMBER.md">弦乐 + 钢琴（三、四、五重奏）</a>
 </p>
 
 <p align="center">
@@ -139,7 +140,7 @@ python3 pipeline/run.py song.flac --name $N --title "曲名" --artist "歌手"
 .venv-mir/bin/python pipeline/duo_build.py work/$N     # → duo.pdf、violin.pdf、duo_sync.mp3
 ```
 
-试听后按反馈修改：运行 `pipeline/llm/piano_revise.js` 或 `duo_revise.js`。详见 [docs/PIANO.md](docs/PIANO.md)、[docs/DUO.md](docs/DUO.md)。
+试听后按反馈修改：运行 `pipeline/llm/piano_revise.js` 或 `duo_revise.js`。详见 [docs/PIANO.md](docs/PIANO.md)、[docs/DUO.md](docs/DUO.md)。弦乐加钢琴的室内乐改编（钢琴三重奏、四重奏、五重奏，可选还原式或自由改编）见 [docs/CHAMBER.md](docs/CHAMBER.md)。
 
 ## 项目结构
 
