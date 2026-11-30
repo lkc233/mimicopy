@@ -354,7 +354,7 @@ def main():
     lyr = f'\\context {{ \\Lyrics \\override LyricText.font-name = "{JP_FONT}" }}' if JP_FONT else ""
     ly = f'''\\version "2.24.0"
 \\header {{ title = {jp(title, 3)} subtitle = {jp(artist)} subsubtitle = "transcription (automatic, unedited)" tagline = ##f }}
-\\paper {{ #(set-paper-size "a4" 'landscape) indent = 32\\mm short-indent = 10\\mm }}
+\\paper {{ #(set-paper-size "a4landscape") indent = 32\\mm short-indent = 10\\mm }}
 #(set-global-staff-size 14)
 {font}\\score {{
   <<
