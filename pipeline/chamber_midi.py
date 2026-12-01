@@ -40,10 +40,31 @@ def song_tempo(syn, first):
     tc = sorted(syn.tempo_changes, key=lambda c: c.time)
     t = pb.D["grid"]["bars"][first - 1]
     if t > 0:
-        return [(c.time - tc[1].time, c.tempo) for c in tc[1:]], t
-    if t < 0:
-        return [(0, tc[1].tempo)] + [(c.time, c.tempo) for c in tc[2:]], t
-    return [(c.time, c.tempo) for c in tc], t
+        out = [(c.time - tc[1].time, c.tempo) for c in tc[1:]]
+    elif t < 0:
+        out = [(0, tc[1].tempo)] + [(c.time, c.tempo) for c in tc[2:]]
+    else:
+        out = [(c.time, c.tempo) for c in tc]
+    return ritardando(out, syn.ticks_per_beat, first), t
+
+
+def ritardando(tc, tpb, first):
+    """chamber/rit.json {"from": bar, "until": bar, "to": factor}: the arrangement's own slowing, which the song does
+    not have. From the start of bar `from` the tempo falls beat by beat to `to` times the song's at the start of bar
+    `until` and stays there to the end."""
+    f = P / "rit.json"
+    if not f.exists():
+        return tc
+    r = json.loads(f.read_text())
+    G = pb.D["grid"]
+    beat = int(tpb * 4 / G["unit"])
+    a, b = (r["from"] - first) * G["bpb"] * beat, (r["until"] - first) * G["bpb"] * beat
+    base = [v for t, v in tc if t <= a][-1]          # the tempo the slowing starts from
+    end = max(tc[-1][0], b) + beat
+    out = [(t, v) for t, v in tc if t < a]
+    for x in range(a, end + 1, beat):
+        out.append((x, base * (1 + (r["to"] - 1) * min(1.0, (x - a) / max(1, b - a)))))
+    return out
 
 
 def main():
